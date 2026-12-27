@@ -1,0 +1,90 @@
+
+/tmp/tmp.ml0Zioy1QZ/fz_body.elf:     file format elf32-fr30
+
+
+Disassembly of section .text:
+
+000eb000 <body>:
+   eb000:	9f 88 00 0c 	ldi:32 0xc4614,r8
+   eb004:	46 14 
+   eb006:	c4 4d       	ldi:8 0x44,r13
+   eb008:	00 80       	ld @(r13,r8),r0
+   eb00a:	9f 81 00 0c 	ldi:32 0xc4614,r1
+   eb00e:	46 14 
+   eb010:	aa 10       	cmp r1,r0
+   eb012:	e3 2a       	bne eb068 <copy>
+   eb014:	c4 8d       	ldi:8 0x48,r13
+   eb016:	01 80       	lduh @(r13,r8),r0
+   eb018:	c4 01       	ldi:8 0x40,r1
+   eb01a:	aa 10       	cmp r1,r0
+   eb01c:	e3 25       	bne eb068 <copy>
+   eb01e:	04 80       	ld @r8,r0
+   eb020:	9f 81 46 5a 	ldi:32 0x465a3836,r1
+   eb024:	38 36 
+   eb026:	aa 10       	cmp r1,r0
+   eb028:	e3 1f       	bne eb068 <copy>
+   eb02a:	c0 8d       	ldi:8 0x8,r13
+   eb02c:	00 80       	ld @(r13,r8),r0
+   eb02e:	c0 11       	ldi:8 0x1,r1
+   eb030:	aa 10       	cmp r1,r0
+   eb032:	e2 07       	beq eb042 <op_ping>
+   eb034:	c0 21       	ldi:8 0x2,r1
+   eb036:	aa 10       	cmp r1,r0
+   eb038:	e2 0e       	beq eb056 <op_peek>
+   eb03a:	c0 50       	ldi:8 0x5,r0
+   eb03c:	c0 8d       	ldi:8 0x8,r13
+   eb03e:	10 80       	st r0,@(r13,r8)
+   eb040:	e0 29       	bra eb094 <resume>
+
+000eb042 <op_ping>:
+   eb042:	c0 00       	ldi:8 0x0,r0
+   eb044:	c0 8d       	ldi:8 0x8,r13
+   eb046:	10 80       	st r0,@(r13,r8)
+   eb048:	c0 10       	ldi:8 0x1,r0
+   eb04a:	c0 cd       	ldi:8 0xc,r13
+   eb04c:	10 80       	st r0,@(r13,r8)
+   eb04e:	c0 10       	ldi:8 0x1,r0
+   eb050:	c1 4d       	ldi:8 0x14,r13
+   eb052:	10 80       	st r0,@(r13,r8)
+   eb054:	e0 1f       	bra eb094 <resume>
+
+000eb056 <op_peek>:
+   eb056:	c0 cd       	ldi:8 0xc,r13
+   eb058:	00 80       	ld @(r13,r8),r0
+   eb05a:	04 00       	ld @r0,r0
+   eb05c:	c1 8d       	ldi:8 0x18,r13
+   eb05e:	10 80       	st r0,@(r13,r8)
+   eb060:	c0 00       	ldi:8 0x0,r0
+   eb062:	c0 8d       	ldi:8 0x8,r13
+   eb064:	10 80       	st r0,@(r13,r8)
+   eb066:	e0 16       	bra eb094 <resume>
+
+000eb068 <copy>:
+   eb068:	c0 6d       	ldi:8 0x6,r13
+   eb06a:	01 b0       	lduh @(r13,r11),r0
+   eb06c:	c0 04       	ldi:8 0x0,r4
+   eb06e:	a8 00       	cmp 0x0,r0
+   eb070:	ee 11       	bls eb094 <resume>
+
+000eb072 <copy_loop>:
+   eb072:	9f 88 00 0c 	ldi:32 0xc4614,r8
+   eb076:	46 14 
+   eb078:	c4 4d       	ldi:8 0x44,r13
+   eb07a:	00 80       	ld @(r13,r8),r0
+   eb07c:	8b 4d       	mov r4,r13
+   eb07e:	00 00       	ld @(r13,r0),r0
+   eb080:	8b 41       	mov r4,r1
+   eb082:	b0 21       	lsr 0x2,r1
+   eb084:	b4 21       	lsl 0x2,r1
+   eb086:	8b 1d       	mov r1,r13
+   eb088:	10 80       	st r0,@(r13,r8)
+   eb08a:	a4 44       	add 0x4,r4
+   eb08c:	c0 6d       	ldi:8 0x6,r13
+   eb08e:	01 b0       	lduh @(r13,r11),r0
+   eb090:	aa 04       	cmp r0,r4
+   eb092:	e4 ef       	bc eb072 <copy_loop>
+
+000eb094 <resume>:
+   eb094:	9f 8c 00 0e 	ldi:32 0xe9aa0,r12
+   eb098:	9a a0 
+   eb09a:	97 0c       	jmp @r12

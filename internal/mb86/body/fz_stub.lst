@@ -1,0 +1,9 @@
+
+/tmp/tmp.ml0Zioy1QZ/fz_stub.elf:     file format elf32-fr30
+
+
+Disassembly of section .text:
+
+000e9a74 <stub>:
+   e9a74:	9b ec b0 00 	ldi:20 0xeb000,r12
+   e9a78:	97 0c       	jmp @r12

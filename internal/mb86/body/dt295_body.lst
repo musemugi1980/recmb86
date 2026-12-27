@@ -1,0 +1,203 @@
+
+/tmp/tmp.ml0Zioy1QZ/dt295_body.elf:     file format elf32-fr30
+
+
+Disassembly of section .text:
+
+000e1000 <body>:
+   e1000:	c4 6d       	ldi:8 0x46,r13
+   e1002:	02 b0       	ldub @(r13,r11),r0
+   e1004:	c7 d1       	ldi:8 0x7d,r1
+   e1006:	aa 10       	cmp r1,r0
+   e1008:	e3 32       	bne e106e <orig>
+   e100a:	c4 8d       	ldi:8 0x48,r13
+   e100c:	01 b0       	lduh @(r13,r11),r0
+   e100e:	c4 01       	ldi:8 0x40,r1
+   e1010:	aa 10       	cmp r1,r0
+   e1012:	e3 2d       	bne e106e <orig>
+   e1014:	04 b0       	ld @r11,r0
+   e1016:	9b c1 46 20 	ldi:20 0xc4620,r1
+   e101a:	aa 10       	cmp r1,r0
+   e101c:	e3 28       	bne e106e <orig>
+   e101e:	9f 8c 00 0c 	ldi:32 0xc4620,r12
+   e1022:	46 20 
+   e1024:	04 c0       	ld @r12,r0
+   e1026:	9f 81 44 4e 	ldi:32 0x444e5431,r1
+   e102a:	54 31 
+   e102c:	aa 10       	cmp r1,r0
+   e102e:	e3 1f       	bne e106e <orig>
+   e1030:	c0 8d       	ldi:8 0x8,r13
+   e1032:	00 c0       	ld @(r13,r12),r0
+   e1034:	c0 11       	ldi:8 0x1,r1
+   e1036:	aa 10       	cmp r1,r0
+   e1038:	e2 12       	beq e105e <op_ping>
+   e103a:	c0 31       	ldi:8 0x3,r1
+   e103c:	aa 10       	cmp r1,r0
+   e103e:	e3 04       	bne e1048 <not_memtest>
+   e1040:	9f 8c 00 0e 	ldi:32 0xe10a0,r12
+   e1044:	10 a0 
+   e1046:	97 0c       	jmp @r12
+
+000e1048 <not_memtest>:
+   e1048:	c0 41       	ldi:8 0x4,r1
+   e104a:	aa 10       	cmp r1,r0
+   e104c:	e3 04       	bne e1056 <not_pump>
+   e104e:	9f 8c 00 0e 	ldi:32 0xe10cc,r12
+   e1052:	10 cc 
+   e1054:	97 0c       	jmp @r12
+
+000e1056 <not_pump>:
+   e1056:	c0 50       	ldi:8 0x5,r0
+   e1058:	c0 8d       	ldi:8 0x8,r13
+   e105a:	10 c0       	st r0,@(r13,r12)
+   e105c:	e0 14       	bra e1086 <finish>
+
+000e105e <op_ping>:
+   e105e:	c0 10       	ldi:8 0x1,r0
+   e1060:	c0 cd       	ldi:8 0xc,r13
+   e1062:	10 c0       	st r0,@(r13,r12)
+   e1064:	c0 10       	ldi:8 0x1,r0
+   e1066:	c1 4d       	ldi:8 0x14,r13
+   e1068:	10 c0       	st r0,@(r13,r12)
+   e106a:	c0 00       	ldi:8 0x0,r0
+   e106c:	e0 10       	bra e108e <store_status>
+
+000e106e <orig>:
+   e106e:	c4 6d       	ldi:8 0x46,r13
+   e1070:	02 b0       	ldub @(r13,r11),r0
+   e1072:	a8 10       	cmp 0x1,r0
+   e1074:	e2 04       	beq e107e <to_mask>
+   e1076:	9f 8c 00 0e 	ldi:32 0xea75a,r12
+   e107a:	a7 5a 
+   e107c:	97 0c       	jmp @r12
+
+000e107e <to_mask>:
+   e107e:	9f 8c 00 0e 	ldi:32 0xea704,r12
+   e1082:	a7 04 
+   e1084:	97 0c       	jmp @r12
+
+000e1086 <finish>:
+   e1086:	9f 8c 00 0e 	ldi:32 0xea8c8,r12
+   e108a:	a8 c8 
+   e108c:	97 0c       	jmp @r12
+
+000e108e <store_status>:
+   e108e:	9f 8c 00 0c 	ldi:32 0xc4620,r12
+   e1092:	46 20 
+   e1094:	c0 8d       	ldi:8 0x8,r13
+   e1096:	10 c0       	st r0,@(r13,r12)
+   e1098:	9f 8c 00 0e 	ldi:32 0xe1086,r12
+   e109c:	10 86 
+   e109e:	97 0c       	jmp @r12
+
+000e10a0 <op_memtest>:
+   e10a0:	9f 8c 81 38 	ldi:32 0x8138ec00,r12
+   e10a4:	ec 00 
+   e10a6:	9f 80 de ad 	ldi:32 0xdeadbeef,r0
+   e10aa:	be ef 
+   e10ac:	14 c0       	st r0,@r12
+   e10ae:	04 c0       	ld @r12,r0
+   e10b0:	9f 8c 00 0c 	ldi:32 0xc4620,r12
+   e10b4:	46 20 
+   e10b6:	c1 8d       	ldi:8 0x18,r13
+   e10b8:	10 c0       	st r0,@(r13,r12)
+   e10ba:	9f 81 de ad 	ldi:32 0xdeadbeef,r1
+   e10be:	be ef 
+   e10c0:	aa 10       	cmp r1,r0
+   e10c2:	e2 02       	beq e10c8 <mt_ok>
+   e10c4:	c0 60       	ldi:8 0x6,r0
+   e10c6:	e0 e3       	bra e108e <store_status>
+
+000e10c8 <mt_ok>:
+   e10c8:	c0 00       	ldi:8 0x0,r0
+   e10ca:	e0 e1       	bra e108e <store_status>
+
+000e10cc <op_pump>:
+   e10cc:	9f 8c 00 0c 	ldi:32 0xc4620,r12
+   e10d0:	46 20 
+   e10d2:	c0 cd       	ldi:8 0xc,r13
+   e10d4:	00 c3       	ld @(r13,r12),r3
+   e10d6:	c1 4d       	ldi:8 0x14,r13
+   e10d8:	00 c2       	ld @(r13,r12),r2
+   e10da:	a8 03       	cmp 0x0,r3
+   e10dc:	e3 02       	bne e10e2 <pump_setup>
+   e10de:	c0 30       	ldi:8 0x3,r0
+   e10e0:	e0 d6       	bra e108e <store_status>
+
+000e10e2 <pump_setup>:
+   e10e2:	9f 84 00 fd 	ldi:32 0xfdbd84,r4
+   e10e6:	bd 84 
+   e10e8:	9f 85 00 fd 	ldi:32 0xfdbd0c,r5
+   e10ec:	bd 0c 
+   e10ee:	9f 87 00 fd 	ldi:32 0xfd814c,r7
+   e10f2:	81 4c 
+   e10f4:	9f 88 81 38 	ldi:32 0x8138ec00,r8
+   e10f8:	ec 00 
+   e10fa:	9f 89 81 3b 	ldi:32 0x813bec00,r9
+   e10fe:	ec 00 
+   e1100:	c0 4a       	ldi:8 0x4,r10
+   e1102:	c0 0b       	ldi:8 0x0,r11
+   e1104:	c0 0d       	ldi:8 0x0,r13
+
+000e1106 <packet>:
+   e1106:	a8 03       	cmp 0x0,r3
+   e1108:	e2 27       	beq e1158 <pump_done>
+   e110a:	9f 8c 00 0c 	ldi:32 0xc4620,r12
+   e110e:	46 20 
+   e1110:	c1 0d       	ldi:8 0x10,r13
+   e1112:	00 c6       	ld @(r13,r12),r6
+   e1114:	c0 0d       	ldi:8 0x0,r13
+
+000e1116 <wait_ready>:
+   e1116:	04 51       	ld @r5,r1
+   e1118:	8b 10       	mov r1,r0
+   e111a:	82 a0       	and r10,r0
+   e111c:	e3 04       	bne e1126 <ready>
+   e111e:	a5 f6       	add2 -1,r6
+   e1120:	e3 fa       	bne e1116 <wait_ready>
+   e1122:	c0 1d       	ldi:8 0x1,r13
+   e1124:	e0 19       	bra e1158 <pump_done>
+
+000e1126 <ready>:
+   e1126:	c8 01       	ldi:8 0x80,r1
+
+000e1128 <copy>:
+   e1128:	04 20       	ld @r2,r0
+   e112a:	14 40       	st r0,@r4
+   e112c:	a4 42       	add 0x4,r2
+   e112e:	a5 f1       	add2 -1,r1
+   e1130:	e3 fb       	bne e1128 <copy>
+   e1132:	aa 92       	cmp r9,r2
+   e1134:	e3 01       	bne e1138 <no_wrap>
+   e1136:	8b 82       	mov r8,r2
+
+000e1138 <no_wrap>:
+   e1138:	c0 80       	ldi:8 0x8,r0
+   e113a:	14 70       	st r0,@r7
+   e113c:	c0 40       	ldi:8 0x4,r0
+   e113e:	14 50       	st r0,@r5
+   e1140:	c0 f0       	ldi:8 0xf,r0
+   e1142:	14 70       	st r0,@r7
+   e1144:	c1 01       	ldi:8 0x10,r1
+
+000e1146 <settle>:
+   e1146:	04 50       	ld @r5,r0
+   e1148:	a5 f1       	add2 -1,r1
+   e114a:	e3 fd       	bne e1146 <settle>
+   e114c:	a4 1b       	add 0x1,r11
+   e114e:	a5 f3       	add2 -1,r3
+   e1150:	9f 8c 00 0e 	ldi:32 0xe1106,r12
+   e1154:	11 06 
+   e1156:	97 0c       	jmp @r12
+
+000e1158 <pump_done>:
+   e1158:	8b d0       	mov r13,r0
+   e115a:	9f 8c 00 0c 	ldi:32 0xc4620,r12
+   e115e:	46 20 
+   e1160:	c0 cd       	ldi:8 0xc,r13
+   e1162:	10 cb       	st r11,@(r13,r12)
+   e1164:	c1 0d       	ldi:8 0x10,r13
+   e1166:	10 c2       	st r2,@(r13,r12)
+   e1168:	9f 8c 00 0e 	ldi:32 0xe108e,r12
+   e116c:	10 8e 
+   e116e:	97 0c       	jmp @r12

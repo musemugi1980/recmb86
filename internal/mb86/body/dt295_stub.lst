@@ -1,0 +1,10 @@
+
+/tmp/tmp.ml0Zioy1QZ/dt295_stub.elf:     file format elf32-fr30
+
+
+Disassembly of section .text:
+
+000ea6fc <stub>:
+   ea6fc:	9f 8c 00 0e 	ldi:32 0xe1000,r12
+   ea700:	10 00 
+   ea702:	97 0c       	jmp @r12

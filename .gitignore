@@ -1,0 +1,11 @@
+# FR30 ツールチェーンのビルドツリーと binutils のソース
+# (再生成可能、巨大)
+/tools/build-fr30/
+/tools/binutils-*/
+
+# ビルドしたバイナリ
+/recmb86
+
+# 実機の boot0 ダンプ (ベンダーのコードなので入れない)
+boot0_fz_real.bin
+*_real.bin
