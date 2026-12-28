@@ -12,6 +12,7 @@ package main
 
 import (
 	"encoding/binary"
+	"encoding/hex"
 	"flag"
 	"fmt"
 	"os"
@@ -368,7 +369,17 @@ func cmdHooktest(args []string) error {
 func cmdCard(args []string) error {
 	fs := flag.NewFlagSet("card", flag.ExitOnError)
 	c := addCommon(fs)
+	apduHex := fs.String("apdu", "", "ATR の後に T=1 で送る APDU (16 進、例: 9032000000)")
 	fs.Parse(args)
+
+	var apdu []byte
+	if *apduHex != "" {
+		b, err := hex.DecodeString(*apduHex)
+		if err != nil {
+			return fmt.Errorf("--apdu の 16 進が違う: %w", err)
+		}
+		apdu = b
+	}
 
 	t, w, closeFn, err := openFresh(c)
 	if err != nil {
@@ -378,7 +389,7 @@ func cmdCard(args []string) error {
 	if !t.HasCard() {
 		return fmt.Errorf("ターゲット %s は内蔵カードリーダーを持たない", t.Name())
 	}
-	present, err := mb86.CardDetect(w)
+	present, err := mb86.CardDetect(w, t)
 	if err != nil {
 		return fmt.Errorf("カード検出: %w", err)
 	}
@@ -386,7 +397,7 @@ func cmdCard(args []string) error {
 	if !present {
 		return nil
 	}
-	if err := mb86.CardReset(w); err != nil {
+	if err := mb86.CardReset(w, t); err != nil {
 		return fmt.Errorf("カードのリセット: %w", err)
 	}
 	fmt.Println("カードへ電源投入とリセットをした")
@@ -396,6 +407,17 @@ func cmdCard(args []string) error {
 		return fmt.Errorf("ATR の読み: %w", err)
 	}
 	fmt.Printf("ATR (%d バイト): % x\n", len(atr), atr)
+	if apdu != nil {
+		resp, err := mb86.CardAPDU(w, atr, apdu)
+		if err != nil {
+			_ = mb86.CardPowerDown(w)
+			return fmt.Errorf("APDU の往復: %w", err)
+		}
+		fmt.Printf("APDU 応答 (%d バイト): % x\n", len(resp), resp)
+		if len(resp) >= 2 {
+			fmt.Printf("SW: %02x %02x\n", resp[len(resp)-2], resp[len(resp)-1])
+		}
+	}
 	if err := mb86.CardPowerDown(w); err != nil {
 		return fmt.Errorf("カードの電源切断: %w", err)
 	}

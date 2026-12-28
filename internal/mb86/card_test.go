@@ -37,7 +37,7 @@ func cardMock(regs map[uint32]uint32) *usbdev.Mock {
 func TestCardDetect(t *testing.T) {
 	// 挿入端子 (上位バイト) = 1、IRQ の NO_CARD ビット = 0 → あり
 	regs := map[uint32]uint32{pinWordInsert: 0x01000000, cardIRQ: 0}
-	present, err := CardDetect(NewWindow(cardMock(regs)))
+	present, err := CardDetect(NewWindow(cardMock(regs)), NewDT295Target())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,12 +46,52 @@ func TestCardDetect(t *testing.T) {
 	}
 	// 両方 1 → なし
 	regs[cardIRQ] = 1 << cardNoCardBit
-	present, err = CardDetect(NewWindow(cardMock(regs)))
+	present, err = CardDetect(NewWindow(cardMock(regs)), NewDT295Target())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if present {
 		t.Fatal("挿入なしのはず")
+	}
+}
+
+// FZ の検出は IRQ ビット 10 単独、third は 0 固定。
+func TestCardFZProfile(t *testing.T) {
+	fz := NewFZTarget(FZDefaultBodyAddr)
+	if !fz.CardPresent(1<<cardNoCardBit, 0) {
+		t.Fatal("ビット 10 が立っていれば挿入ありのはず")
+	}
+	if fz.CardPresent(0, 0) {
+		t.Fatal("ビット 10 がなければ挿入なしのはず")
+	}
+	third, err := fz.CardThird(nil)
+	if err != nil || third != 0 {
+		t.Fatalf("third = %d, %v (want 0)", third, err)
+	}
+	// リセット列の LINES の値が third=0 の組になること
+	regs := map[uint32]uint32{cardLines: 0xFFFF}
+	m := cardMock(regs)
+	if err := CardReset(NewWindow(m), fz); err != nil {
+		t.Fatal(err)
+	}
+	var lines []uint32
+	for _, c := range m.Calls {
+		if c.RequestType != rtWindowOut {
+			continue
+		}
+		addr := uint32(c.Value&0xFF00)<<8 | uint32(c.Index)
+		if addr == cardLines {
+			lines = append(lines, binary.BigEndian.Uint32(c.Data))
+		}
+	}
+	want := []uint32{0xFFFF &^ 4, 0, 2, 6}
+	if len(lines) != len(want) {
+		t.Fatalf("LINES 書き %v (want %v)", lines, want)
+	}
+	for i := range want {
+		if lines[i] != want[i] {
+			t.Fatalf("LINES %d 回目: got %d want %d", i, lines[i], want[i])
+		}
 	}
 }
 
@@ -61,7 +101,7 @@ func TestCardResetSteps(t *testing.T) {
 		pinWordPolarity: 0, pinWordInsert: 0x01000000, pinWordOther: 0, cardLines: 0xFFFF,
 	}
 	m := cardMock(regs)
-	if err := CardReset(NewWindow(m)); err != nil {
+	if err := CardReset(NewWindow(m), NewDT295Target()); err != nil {
 		t.Fatal(err)
 	}
 	// 書きの並びを (アドレス, 値) で取り出す

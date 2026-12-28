@@ -77,6 +77,43 @@ func (t *DT295Target) HookSaveLen() int    { return len(dt295OrigHook) }
 func (t *DT295Target) PacketMagic() uint32 { return PacketMagicDT295 }
 func (t *DT295Target) HasCard() bool       { return true }
 
+// CardPresent は IRQ の NO_CARD ビットと挿入端子の XOR で判定する
+// (dt295_card_detect と同じ)。
+func (t *DT295Target) CardPresent(irq, insertWord uint32) bool {
+	return ((irq>>cardNoCardBit)^(insertWord>>24))&1 != 0
+}
+
+// CardThird は端子語 (極性・挿入・第 3) を読み、範囲と組み合わせを
+// 検査したうえで、極性 0 なら 8、1 なら 0 を返す
+// (dt295_card_reset の前段と同じ)。
+func (t *DT295Target) CardThird(w *Window) (uint32, error) {
+	polarityWord, err := w.ReadU32BE(pinWordPolarity)
+	if err != nil {
+		return 0, err
+	}
+	insertWord, err := w.ReadU32BE(pinWordInsert)
+	if err != nil {
+		return 0, err
+	}
+	otherWord, err := w.ReadU32BE(pinWordOther)
+	if err != nil {
+		return 0, err
+	}
+	polarity := polarityWord & 0xFF
+	insert := insertWord >> 24
+	other := (otherWord >> 8) & 0xFF
+	if polarity > 1 || insert > 1 || other > 1 {
+		return 0, fmt.Errorf("カード端子の値が範囲外 (極性 %d、挿入 %d、第3 %d)", polarity, insert, other)
+	}
+	if polarity == 1 && insert == 1 && other == 0 {
+		return 0, fmt.Errorf("カード端子の組み合わせが未対応 (極性 1、挿入 1、第3 0)")
+	}
+	if polarity == 0 {
+		return 8, nil
+	}
+	return 0, nil
+}
+
 // InstallHook はフック 8 バイトを 1 回の転送で書く
 // (DT295 の hook は 8 バイトを 1 回の要求で書ける、と実証済み)。
 func (t *DT295Target) InstallHook(w *Window) error {

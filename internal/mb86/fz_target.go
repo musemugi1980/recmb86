@@ -60,7 +60,18 @@ func (t *FZTarget) BodySaveLen() int  { return len(fzBody) }
 func (t *FZTarget) HookAddr() uint32  { return AddrHook }
 func (t *FZTarget) HookSaveLen() int  { return LenHook }
 func (t *FZTarget) PacketMagic() uint32 { return PacketMagicFZ }
-func (t *FZTarget) HasCard() bool       { return false }
+func (t *FZTarget) HasCard() bool       { return true }
+
+// CardPresent は IRQ のビット 10 単独で判定する
+// (MB8AC018 系の xz_card_detect と同じ。GV-DTX051 で実証)。
+func (t *FZTarget) CardPresent(irq, insertWord uint32) bool {
+	return (irq>>cardNoCardBit)&1 != 0
+}
+
+// CardThird は 0 固定。MB8AC018 系では途中の LINES の値が 0 で
+// ATR が成立する (xz_card の実証値。GV-DTX051 で再確認)。
+// 端子語のアドレスはこの系統では使わない。
+func (t *FZTarget) CardThird(w *Window) (uint32, error) { return 0, nil }
 
 // nop は FR30 の NOP 命令 (0x9fa0)。
 var nop = []byte{0x9f, 0xa0}

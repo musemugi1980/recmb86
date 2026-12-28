@@ -53,6 +53,12 @@ type Target interface {
 
 	// HasCard は内蔵カードリーダーを持つか (card コマンドの対象か)。
 	HasCard() bool
+	// CardPresent はカード IRQ 語と挿入端子語から挿入を判定する。
+	// 判定式は系統で違う (dt295 は XOR、fz はビット単独)。
+	CardPresent(irq, insertWord uint32) bool
+	// CardThird はリセット列の途中で LINES へ書く値 (third) を決める。
+	// dt295 は端子語から導出し、fz は 0 固定 (MB8AC018 系の実証値)。
+	CardThird(w *Window) (uint32, error)
 
 	// PacketMagic はパケット先頭語。
 	PacketMagic() uint32

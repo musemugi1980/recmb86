@@ -31,9 +31,9 @@ const (
 	pinWordOther    = 0xF0022C // bit15-8 が第 3 の端子
 )
 
-// CardDetect はカードの挿入を端子と IRQ の XOR で判定する
-// (dt295_card_detect と同じ)。
-func CardDetect(w *Window) (bool, error) {
+// CardDetect はカードの挿入を判定する。判定式は系統で違うため
+// ターゲットの CardPresent に委ねる。
+func CardDetect(w *Window, t Target) (bool, error) {
 	irq, err := w.ReadU32BE(cardIRQ)
 	if err != nil {
 		return false, err
@@ -42,7 +42,7 @@ func CardDetect(w *Window) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return ((irq>>cardNoCardBit)^(insert>>24))&1 != 0, nil
+	return t.CardPresent(irq, insert), nil
 }
 
 type cardStep struct {
@@ -64,17 +64,10 @@ func runCardSteps(w *Window, steps []cardStep) error {
 }
 
 // CardReset は電源投入とリセットの 17 段を実行する
-// (dt295_card_reset と同じ並びと待ち)。
-func CardReset(w *Window) error {
-	polarityWord, err := w.ReadU32BE(pinWordPolarity)
-	if err != nil {
-		return err
-	}
-	insertWord, err := w.ReadU32BE(pinWordInsert)
-	if err != nil {
-		return err
-	}
-	otherWord, err := w.ReadU32BE(pinWordOther)
+// (dt295_card_reset / xz_card_reset と同じ並びと待ち)。
+// 途中で LINES へ書く値 (third) は系統で違うためターゲットに委ねる。
+func CardReset(w *Window, t Target) error {
+	third, err := t.CardThird(w)
 	if err != nil {
 		return err
 	}
@@ -82,21 +75,8 @@ func CardReset(w *Window) error {
 	if err != nil {
 		return err
 	}
-	polarity := polarityWord & 0xFF
-	insert := insertWord >> 24
-	other := (otherWord >> 8) & 0xFF
-	if polarity > 1 || insert > 1 || other > 1 {
-		return fmt.Errorf("カード端子の値が範囲外 (極性 %d、挿入 %d、第3 %d)", polarity, insert, other)
-	}
-	if polarity == 1 && insert == 1 && other == 0 {
-		return fmt.Errorf("カード端子の組み合わせが未対応 (極性 1、挿入 1、第3 0)")
-	}
 	const stepWait = 20 * time.Millisecond
 	first := lines &^ 4
-	var third uint32
-	if polarity == 0 {
-		third = 8
-	}
 	steps := []cardStep{
 		{cardIRQ, 0x3FF, stepWait},
 		{cardLines, first, stepWait},
