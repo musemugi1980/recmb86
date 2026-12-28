@@ -7,7 +7,7 @@ import (
 	"bytes"
 	"fmt"
 
-	"recmb86/internal/usbdev"
+	"github.com/musemugi1980/reccommon/usbdev"
 )
 
 // PIX-DT295 / PIX-DT195 (MB86M01、チップ窓 MB8AC031) のアドレスと

@@ -22,9 +22,10 @@ import (
 	"strconv"
 	"time"
 
+	rects "github.com/musemugi1980/reccommon/ts"
+	"github.com/musemugi1980/reccommon/usbdev"
 	"recmb86/internal/mb86"
-	"recmb86/internal/usbdev"
-	"recmb86/internal/usbfs"
+	"github.com/musemugi1980/reccommon/usbfs"
 )
 
 func main() {
@@ -1125,8 +1126,8 @@ func recordFZ(t mb86.Target, w *mb86.Window, ch, seconds int, out, rawOut string
 			fmt.Fprintln(os.Stderr, "警告: raw の書き出しに失敗:", err)
 		}
 	}
-	ts, st := mb86.StripUnits(rawBuf)
-	mb86.CheckTS(ts, &st)
+	ts, st := rects.StripUnits(rawBuf)
+	rects.CheckTS(ts, &st)
 	if err := os.WriteFile(out, ts, 0o644); err != nil {
 		cleanup()
 		return fmt.Errorf("TS の書き出し: %w", err)
@@ -1290,8 +1291,8 @@ func recordXZ(t mb86.Target, w *mb86.Window, ch, seconds int, out, rawOut string
 			fmt.Fprintln(os.Stderr, "警告: raw の書き出しに失敗:", err)
 		}
 	}
-	ts, st := mb86.StripUnits(rawBuf)
-	mb86.CheckTS(ts, &st)
+	ts, st := rects.StripUnits(rawBuf)
+	rects.CheckTS(ts, &st)
 	if err := os.WriteFile(out, ts, 0o644); err != nil {
 		cleanup()
 		return fmt.Errorf("TS の書き出し: %w", err)
@@ -1593,8 +1594,8 @@ func cmdRecord(args []string) error {
 			fmt.Fprintln(os.Stderr, "警告: raw の書き出しに失敗:", err)
 		}
 	}
-	ts, st := mb86.StripUnits(raw)
-	mb86.CheckTS(ts, &st)
+	ts, st := rects.StripUnits(raw)
+	rects.CheckTS(ts, &st)
 	if err := os.WriteFile(out, ts, 0o644); err != nil {
 		cleanup()
 		return fmt.Errorf("TS の書き出し: %w", err)
@@ -1755,8 +1756,8 @@ func recordTorne(t mb86.Target, w *mb86.Window, ch, seconds int, out, rawOut str
 			fmt.Fprintln(os.Stderr, "警告: raw の書き出しに失敗:", err)
 		}
 	}
-	ts, tsStats := mb86.StripUnits(rawBuf)
-	mb86.CheckTS(ts, &tsStats)
+	ts, tsStats := rects.StripUnits(rawBuf)
+	rects.CheckTS(ts, &tsStats)
 	if err := os.WriteFile(out, ts, 0o644); err != nil {
 		cleanup()
 		return fmt.Errorf("TS の書き出し: %w", err)

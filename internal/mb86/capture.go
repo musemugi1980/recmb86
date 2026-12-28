@@ -6,6 +6,8 @@ package mb86
 import (
 	"encoding/binary"
 	"fmt"
+
+	rects "github.com/musemugi1980/reccommon/ts"
 )
 
 // PIX-DT295 / DT195 の取り込みブロック (ベース 0x1900000) の設定。
@@ -24,7 +26,7 @@ const (
 	RingBasePhys = 0x0138EC00
 	RingSize     = 0x30000
 	// RingUnit はリングの 1 単位 (タイムスタンプ 4 バイト + TS 188)。
-	RingUnit = 192
+	RingUnit = rects.UnitSize
 )
 
 // WindowSetBase は窓の変換即値を base へ差し替え、読み戻して確かめる。

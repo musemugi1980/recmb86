@@ -7,7 +7,7 @@ import (
 	"bytes"
 	"fmt"
 
-	"recmb86/internal/usbdev"
+	"github.com/musemugi1980/reccommon/usbdev"
 )
 
 // Check は起動直後状態の照合項目 1 件。Expect が nil でない領域は

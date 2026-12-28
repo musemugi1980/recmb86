@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"time"
 
-	"recmb86/internal/usbdev"
+	"github.com/musemugi1980/reccommon/usbdev"
 )
 
 // torne (CECH-ZD1、MB86H47A、チップ窓 MB8AC018) のアドレスと定数。

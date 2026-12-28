@@ -8,7 +8,7 @@ import (
 	"encoding/binary"
 	"fmt"
 
-	"recmb86/internal/usbdev"
+	"github.com/musemugi1980/reccommon/usbdev"
 )
 
 // GV-MVP/XZ 系 (MB86H58A、チップ窓 MB8AC018) のアドレスと定数。

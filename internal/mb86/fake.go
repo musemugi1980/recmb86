@@ -6,7 +6,7 @@ package mb86
 import (
 	"fmt"
 
-	"recmb86/internal/usbdev"
+	"github.com/musemugi1980/reccommon/usbdev"
 )
 
 // FakeDevice はターゲットの Preloads を載せたメモリモデルで

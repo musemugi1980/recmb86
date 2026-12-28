@@ -8,7 +8,7 @@ import (
 	"bytes"
 	"testing"
 
-	"recmb86/internal/usbdev"
+	"github.com/musemugi1980/reccommon/usbdev"
 )
 
 func outCalls(m *usbdev.Mock) []usbdev.ControlCall {

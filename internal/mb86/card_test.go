@@ -7,7 +7,7 @@ import (
 	"encoding/binary"
 	"testing"
 
-	"recmb86/internal/usbdev"
+	"github.com/musemugi1980/reccommon/usbdev"
 )
 
 // cardMock はカードレジスター域だけを持つ Mock を作る。

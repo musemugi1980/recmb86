@@ -7,7 +7,7 @@ import (
 	"bytes"
 	"fmt"
 
-	"recmb86/internal/usbdev"
+	"github.com/musemugi1980/reccommon/usbdev"
 )
 
 // FZTarget は GV-MVP/FZ 系 (MB86H57A) のプロファイル。
