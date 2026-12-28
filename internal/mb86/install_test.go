@@ -261,6 +261,104 @@ func TestXZBodyFitsMailbox(t *testing.T) {
 	}
 }
 
+// torne: フック導入が郵便受け 3 語 → 前半 → 後半の順で、
+// 復元が後半 → 前半の順であること。原状とスタブも照合する。
+func TestInstallHookOrderAndRestoreTorne(t *testing.T) {
+	tg := NewTorneTarget()
+	m := FakeDevice(tg)
+	w := NewWindow(m)
+
+	orig, err := SaveOriginals(tg, w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(orig.Body) != TorneBodySave {
+		t.Fatalf("保存長は %d のはず (got %d)", TorneBodySave, len(orig.Body))
+	}
+	m.Reset()
+	if err := tg.InstallHook(w); err != nil {
+		t.Fatal(err)
+	}
+	calls := outCalls(m)
+	if len(calls) != 5 {
+		t.Fatalf("OUT は 5 回のはず (got %d)", len(calls))
+	}
+	for i, want := range []uint32{AddrTorneMailbox, AddrTorneMailbox + 0x10, AddrTorneMailbox + 0x14, AddrTorneHook, AddrTorneHook + 4} {
+		if a := callAddr(calls[i]); a != want {
+			t.Fatalf("書き込み %d の宛先 = 0x%x (0x%x のはず)", i, a, want)
+		}
+	}
+	got, err := w.Read(AddrTorneHook, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, torneStub) {
+		t.Fatal("フックの内容がスタブと違う")
+	}
+	m.Reset()
+	if err := tg.RestoreHook(w, orig.Hook); err != nil {
+		t.Fatal(err)
+	}
+	calls = outCalls(m)
+	if len(calls) != 2 || callAddr(calls[0]) != AddrTorneHook+4 || callAddr(calls[1]) != AddrTorneHook {
+		t.Fatal("復元は後半→前半の順のはず")
+	}
+	got, err = w.Read(AddrTorneHook, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, torneOrigHook) {
+		t.Fatal("復元後のフックが原状と違う")
+	}
+}
+
+// torne: フェイク機器で probe が起動直後と判定すること。
+func TestProbeFreshTorne(t *testing.T) {
+	tg := NewTorneTarget()
+	w := NewWindow(FakeDevice(tg))
+	p, err := RunProbe(tg, w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !p.Fresh() {
+		t.Fatalf("起動直後と判定されない: chip=%q state=%d results=%+v", p.Chip, p.State, p.Results)
+	}
+}
+
+// torne: 本体が郵便受け (配置 +0x180) の手前に収まること。
+func TestTorneBodyFitsMailbox(t *testing.T) {
+	if len(torneBody) >= 0x180 {
+		t.Fatalf("torne body は 0x180 バイト未満のはず (got %d)", len(torneBody))
+	}
+}
+
+// torne: Exchange が郵便受け方式へ翻訳され、フェイクの本体
+// 代行で PING / PEEK が通ること (起動の合図は XZ と同じ値)。
+func TestExchangeFakeTorne(t *testing.T) {
+	tg := NewTorneTarget()
+	w := NewWindow(FakeDevice(tg))
+	if err := InstallBody(tg, w); err != nil {
+		t.Fatal(err)
+	}
+	if err := tg.InstallHook(w); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := tg.Exchange(w, BuildPacket(tg, 1, OpPing, 0, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if PacketWord(resp, 8) != StatusOK || PacketWord(resp, 12) != 1 || PacketWord(resp, 20) != 1 {
+		t.Fatalf("PING 応答が違う: %+v", resp)
+	}
+	resp, err = tg.Exchange(w, BuildPacket(tg, 2, OpPeek, CPUAddrForWindow(AddrChipWindow), 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if PacketWord(resp, 8) != StatusOK || PacketWord(resp, 24) != 0x4D423841 { // 'MB8A'
+		t.Fatalf("PEEK 応答が違う: 状態 %d、語 0x%08x", PacketWord(resp, 8), PacketWord(resp, 24))
+	}
+}
+
 // XZ: Exchange が郵便受け方式へ翻訳され、フェイクの本体代行で
 // PING / PEEK / PUMP が通ること。
 func TestExchangeFakeXZ(t *testing.T) {

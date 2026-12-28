@@ -63,10 +63,26 @@ func runCardSteps(w *Window, steps []cardStep) error {
 	return nil
 }
 
+// cardResetter は系統専用のリセット列を持つターゲットが
+// 任意で満たすインターフェース (torne 用)。
+type cardResetter interface {
+	ResetCard(w *Window) error
+}
+
+// cardPowerDowner は系統専用の電源停止列を持つターゲットが
+// 任意で満たすインターフェース (torne 用)。
+type cardPowerDowner interface {
+	PowerDownCard(w *Window) error
+}
+
 // CardReset は電源投入とリセットの 17 段を実行する
 // (dt295_card_reset / xz_card_reset と同じ並びと待ち)。
 // 途中で LINES へ書く値 (third) は系統で違うためターゲットに委ねる。
+// 専用列を持つターゲット (torne) はそちらへ委ねる。
 func CardReset(w *Window, t Target) error {
+	if r, ok := t.(cardResetter); ok {
+		return r.ResetCard(w)
+	}
 	third, err := t.CardThird(w)
 	if err != nil {
 		return err
@@ -97,6 +113,15 @@ func CardReset(w *Window, t Target) error {
 		{cardLines, third | 6, stepWait},
 	}
 	return runCardSteps(w, steps)
+}
+
+// CardPowerDownFor はターゲットに応じた電源切断を行う。
+// 専用列を持つターゲット (torne) はそちらへ委ねる。
+func CardPowerDownFor(w *Window, t Target) error {
+	if d, ok := t.(cardPowerDowner); ok {
+		return d.PowerDownCard(w)
+	}
+	return CardPowerDown(w)
 }
 
 // CardPowerDown は電源切断の 5 段を実行する (dt295_card_power_down)。

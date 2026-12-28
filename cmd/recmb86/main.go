@@ -64,6 +64,10 @@ func main() {
 		err = cmdFZTune(os.Args[2:])
 	case "fzcaptest":
 		err = cmdFZCapTest(os.Args[2:])
+	case "dump":
+		err = cmdDump(os.Args[2:])
+	case "tornefe":
+		err = cmdTorneFE(os.Args[2:])
 	default:
 		fmt.Fprintf(os.Stderr, "不明なサブコマンド %q\n", os.Args[1])
 		usage()
@@ -143,6 +147,107 @@ func fzWithAddr(s string) (mb86.Target, error) {
 		return nil, fmt.Errorf("アドレスの形式が違う: %q", s)
 	}
 	return mb86.NewFZTarget(uint32(v)), nil
+}
+
+// cmdTorneFE は torne のフロントエンド調査用: クロック →
+// I2C 初期化 → 復調器リセット → DiB 初期化 → 選局を行う。
+func cmdTorneFE(args []string) error {
+	fs := flag.NewFlagSet("tornefe", flag.ExitOnError)
+	c := addCommon(fs)
+	ch := fs.Int("ch", 27, "UHF 物理チャンネル (13–52)")
+	fs.Parse(args)
+	t, w, closeFn, err := openFresh(c)
+	if err != nil {
+		return err
+	}
+	defer closeFn()
+	if t.Name() != "torne" {
+		return fmt.Errorf("tornefe は torne ターゲット専用")
+	}
+	if err := mb86.TorneClocks(w); err != nil {
+		return fmt.Errorf("クロック設定: %w", err)
+	}
+	fmt.Println("クロック設定をした")
+	if err := mb86.TorneI2CInit(w); err != nil {
+		return fmt.Errorf("I2C 初期化: %w", err)
+	}
+	fmt.Println("I2C 初期化をした")
+	if err := mb86.TorneResetDemod(w); err != nil {
+		return fmt.Errorf("復調器リセット: %w", err)
+	}
+	fmt.Println("復調器リセットをした")
+	d, err := mb86.TorneDibInit(w)
+	if err != nil {
+		return fmt.Errorf("DiB 初期化: %w", err)
+	}
+	fmt.Println("DiB 初期化をした")
+	freqHz := uint32(473143+(*ch-13)*6000) * 1000
+	locked, err := mb86.TorneDibTune(d, freqHz)
+	if err != nil {
+		return fmt.Errorf("選局: %w", err)
+	}
+	st, err := mb86.TorneDibReadStatus(d)
+	if err != nil {
+		return fmt.Errorf("状態読み: %w", err)
+	}
+	fmt.Printf("選局した: ch%d (%d Hz)、ロック %v、状態 %#02x、C/N %.2f dB、強度 %.1f dBm\n",
+		*ch, freqHz, locked, st.Status, float64(st.CnrX100)/100, float64(st.StrengthDbmX1000)/1000)
+	if !locked {
+		return fmt.Errorf("ロックしなかった (アンテナやチャンネルを確認)")
+	}
+	return nil
+}
+
+// cmdDump は対象外の機器も含め、機器パスを直接指定して窓の範囲を
+// ファイルへ読み出す調査用コマンド。チップ窓と STATE も表示する。
+func cmdDump(args []string) error {
+	fs := flag.NewFlagSet("dump", flag.ExitOnError)
+	device := fs.String("device", "", "機器ファイルのパス (/dev/bus/usb/BBB/DDD)")
+	from := fs.String("from", "0xE0000", "読み出し開始アドレス")
+	length := fs.Int("len", 0x20000, "読み出す長さ")
+	out := fs.String("out", "", "出力ファイル")
+	fs.Parse(args)
+	if *device == "" || *out == "" {
+		return fmt.Errorf("--device と --out が必要")
+	}
+	start, err := strconv.ParseUint(*from, 0, 32)
+	if err != nil {
+		return fmt.Errorf("アドレスの形式が違う: %q", *from)
+	}
+	dev, err := usbfs.Open(*device)
+	if err != nil {
+		return fmt.Errorf("%s を開けない: %w", *device, err)
+	}
+	if err := dev.Claim(0); err != nil {
+		return fmt.Errorf("インターフェース 0 の取得: %w", err)
+	}
+	w := mb86.NewWindow(dev)
+	chip, err := w.Read(0x80000, 8)
+	if err != nil {
+		return fmt.Errorf("チップ窓の読み取り: %w", err)
+	}
+	st, err := w.Read(0x82008, 2)
+	if err != nil {
+		return fmt.Errorf("STATE の読み取り: %w", err)
+	}
+	fmt.Printf("チップ窓: %q、STATE: 0x%04x\n", string(chip), binary.BigEndian.Uint16(st))
+	data := make([]byte, 0, *length)
+	for off := 0; off < *length; off += 64 {
+		n := 64
+		if off+n > *length {
+			n = *length - off
+		}
+		b, err := w.Read(uint32(start)+uint32(off), n)
+		if err != nil {
+			return fmt.Errorf("0x%x の読み取り: %w", uint32(start)+uint32(off), err)
+		}
+		data = append(data, b...)
+	}
+	if err := os.WriteFile(*out, data, 0o644); err != nil {
+		return err
+	}
+	fmt.Printf("%d バイトを %s へ書いた (0x%x から)\n", len(data), *out, start)
+	return nil
 }
 
 // openTarget はターゲットと窓を開く。target が nil (auto で実機) の
@@ -426,14 +531,14 @@ func cmdCard(args []string) error {
 	fmt.Println("カードへ電源投入とリセットをした")
 	atr, err := mb86.CardReadATR(w, 2*time.Second)
 	if err != nil {
-		_ = mb86.CardPowerDown(w)
+		_ = mb86.CardPowerDownFor(w, t)
 		return fmt.Errorf("ATR の読み: %w", err)
 	}
 	fmt.Printf("ATR (%d バイト): % x\n", len(atr), atr)
 	if apdu != nil {
 		resp, err := mb86.CardAPDU(w, atr, apdu)
 		if err != nil {
-			_ = mb86.CardPowerDown(w)
+			_ = mb86.CardPowerDownFor(w, t)
 			return fmt.Errorf("APDU の往復: %w", err)
 		}
 		fmt.Printf("APDU 応答 (%d バイト): % x\n", len(resp), resp)
@@ -441,7 +546,7 @@ func cmdCard(args []string) error {
 			fmt.Printf("SW: %02x %02x\n", resp[len(resp)-2], resp[len(resp)-1])
 		}
 	}
-	if err := mb86.CardPowerDown(w); err != nil {
+	if err := mb86.CardPowerDownFor(w, t); err != nil {
 		return fmt.Errorf("カードの電源切断: %w", err)
 	}
 	fmt.Println("カードの電源を切った")
@@ -1326,8 +1431,14 @@ func cmdRecord(args []string) error {
 		}
 		return recordXZ(t, w, *ch, *seconds, out, *rawPath)
 	}
+	if t.Name() == "torne" {
+		if *freqKHz != 0 {
+			return fmt.Errorf("torne では --freq-khz は使えない (--ch で指定する)")
+		}
+		return recordTorne(t, w, *ch, *seconds, out, *rawPath)
+	}
 	if t.Name() != "dt295" {
-		return fmt.Errorf("record は fz / dt295 ターゲット専用")
+		return fmt.Errorf("record は fz / dt295 / xz / torne ターゲット専用")
 	}
 	orig, err := mb86.SaveOriginals(t, w)
 	if err != nil {
@@ -1490,6 +1601,168 @@ func cmdRecord(args []string) error {
 	}
 	fmt.Printf("TS: %d 単位 → %d パケット (%d バイト)、読み飛ばし %d バイト、TEI %d、連続性の飛び %d、重複 %d\n",
 		st.Units, st.Packets, len(ts), st.Skipped, st.TEI, st.Continuity, st.Duplicates)
+	fmt.Printf("書き出し: %s\n", out)
+	cleanup()
+	return nil
+}
+
+// recordTorne は torne (CECH-ZD1) の実 TS 取得: クロック →
+// I2C 初期化 → 復調器リセット → DiB 初期化と選局 → 取り込み
+// 設定 → body 導入 → bulk 受信を始めてからライタ開始 →
+// 書き込み位置を見ながら PUMP を繰り返す。機器は開いた状態で
+// 呼ばれる。
+func recordTorne(t mb86.Target, w *mb86.Window, ch, seconds int, out, rawOut string) error {
+	orig, err := mb86.SaveOriginals(t, w)
+	if err != nil {
+		return err
+	}
+	if err := mb86.TorneClocks(w); err != nil {
+		return fmt.Errorf("クロック設定: %w", err)
+	}
+	if err := mb86.TorneI2CInit(w); err != nil {
+		return fmt.Errorf("I2C 初期化: %w", err)
+	}
+	if err := mb86.TorneResetDemod(w); err != nil {
+		return fmt.Errorf("復調器リセット: %w", err)
+	}
+	d, err := mb86.TorneDibInit(w)
+	if err != nil {
+		return fmt.Errorf("DiB 初期化: %w", err)
+	}
+	freqHz := uint32(473143+(ch-13)*6000) * 1000
+	locked, err := mb86.TorneDibTune(d, freqHz)
+	if err != nil {
+		return fmt.Errorf("選局: %w", err)
+	}
+	st, err := mb86.TorneDibReadStatus(d)
+	if err != nil {
+		return fmt.Errorf("状態読み: %w", err)
+	}
+	fmt.Printf("選局した: ch%d、ロック %v、C/N %.2f dB、強度 %.1f dBm\n",
+		ch, locked, float64(st.CnrX100)/100, float64(st.StrengthDbmX1000)/1000)
+	if !locked {
+		return fmt.Errorf("ロックしなかった (アンテナやチャンネルを確認)")
+	}
+	time.Sleep(500 * time.Millisecond)
+
+	cleanup := func() {
+		_ = mb86.TorneCapStop(w)
+		if err := mb86.Restore(t, w, orig); err != nil {
+			fmt.Fprintln(os.Stderr, "警告: 復元に失敗した。挿し直しが必要:", err)
+		} else {
+			fmt.Println("原状へ復元した")
+		}
+	}
+	if err := mb86.TorneCapStart(w); err != nil {
+		return fmt.Errorf("取り込み設定: %w", err)
+	}
+	if err := mb86.InstallBody(t, w); err != nil {
+		cleanup()
+		return fmt.Errorf("body の書き込み: %w", err)
+	}
+	if err := t.InstallHook(w); err != nil {
+		cleanup()
+		return fmt.Errorf("フックの書き込み: %w", err)
+	}
+	fmt.Println("フックを差した")
+
+	chunks, stopStream, err := w.StartBulkIn(0x81, 16, 8192, 128)
+	if err != nil {
+		cleanup()
+		return fmt.Errorf("bulk 受信の開始: %w", err)
+	}
+	var rawBuf []byte
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for chunk := range chunks {
+			rawBuf = append(rawBuf, chunk...)
+		}
+	}()
+	if err := mb86.TorneCapRun(w); err != nil {
+		stopStream()
+		<-done
+		cleanup()
+		return fmt.Errorf("取り込み開始: %w", err)
+	}
+	fmt.Println("取り込みを開始した")
+
+	var ringPos uint32
+	var rptr uint32
+	seq := uint32(1)
+	pumpErrs := 0
+	deadline := time.Now().Add(time.Duration(seconds) * time.Second)
+	for time.Now().Before(deadline) {
+		wptr, err := mb86.TorneCapWptr(w)
+		if err != nil {
+			pumpErrs++
+			if pumpErrs >= 5 {
+				stopStream()
+				<-done
+				cleanup()
+				return fmt.Errorf("書き込み位置の読み: %w", err)
+			}
+			time.Sleep(5 * time.Millisecond)
+			continue
+		}
+		avail := (wptr + mb86.TorneRingSizeB - ringPos) % mb86.TorneRingSizeB
+		packets := avail / 512 / 16 * 16
+		if packets == 0 {
+			time.Sleep(1 * time.Millisecond)
+			continue
+		}
+		if packets > 128 {
+			packets = 128
+		}
+		seq++
+		pkt := mb86.BuildPacket(t, seq, mb86.OpPump, packets, 0x200000)
+		binary.BigEndian.PutUint32(pkt[20:], mb86.TorneRingBaseCPU+ringPos)
+		resp, err := t.Exchange(w, pkt)
+		if err != nil {
+			pumpErrs++
+			if pumpErrs >= 5 {
+				stopStream()
+				<-done
+				cleanup()
+				return fmt.Errorf("PUMP の交換: %w", err)
+			}
+			continue
+		}
+		if st := mb86.PacketWord(resp, 8); st != mb86.StatusOK || mb86.PacketWord(resp, 12) != packets {
+			pumpErrs++
+			if pumpErrs >= 5 {
+				stopStream()
+				<-done
+				cleanup()
+				return fmt.Errorf("PUMP が失敗 (状態 %d、送出 %d / %d)", st, mb86.PacketWord(resp, 12), packets)
+			}
+			continue
+		}
+		pumpErrs = 0
+		ringPos = (ringPos + packets*512) % mb86.TorneRingSizeB
+		if floor := ringPos / mb86.RingUnit * mb86.RingUnit; floor != rptr {
+			if err := mb86.TorneCapSetRptr(w, floor); err == nil {
+				rptr = floor
+			}
+		}
+	}
+	_ = mb86.TorneCapStop(w)
+	stopStream()
+	<-done
+	fmt.Printf("bulk IN 0x81: %d バイト受けた\n", len(rawBuf))
+	if rawOut != "" {
+		if err := os.WriteFile(rawOut, rawBuf, 0o644); err != nil {
+			fmt.Fprintln(os.Stderr, "警告: raw の書き出しに失敗:", err)
+		}
+	}
+	ts, tsStats := mb86.StripUnits(rawBuf)
+	mb86.CheckTS(ts, &tsStats)
+	if err := os.WriteFile(out, ts, 0o644); err != nil {
+		cleanup()
+		return fmt.Errorf("TS の書き出し: %w", err)
+	}
+	fmt.Printf("TS: %d 単位 → %d パケット (%d バイト)、読み飛ばし %d バイト、TEI %d、連続性の飛び %d、重複 %d\n",
+		tsStats.Units, tsStats.Packets, len(ts), tsStats.Skipped, tsStats.TEI, tsStats.Continuity, tsStats.Duplicates)
 	fmt.Printf("書き出し: %s\n", out)
 	cleanup()
 	return nil

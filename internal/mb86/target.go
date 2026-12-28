@@ -74,6 +74,7 @@ func init() {
 		NewFZTarget(FZDefaultBodyAddr),
 		NewDT295Target(),
 		NewXZTarget(),
+		NewTorneTarget(),
 	}
 }
 
