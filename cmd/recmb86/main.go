@@ -22,10 +22,11 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/musemugi1980/reccommon/isdbt"
 	rects "github.com/musemugi1980/reccommon/ts"
 	"github.com/musemugi1980/reccommon/usbdev"
-	"recmb86/internal/mb86"
 	"github.com/musemugi1980/reccommon/usbfs"
+	"recmb86/internal/mb86"
 )
 
 func main() {
@@ -1404,7 +1405,7 @@ func cmdRecord(args []string) error {
 
 	freq := uint32(*freqKHz)
 	if freq == 0 {
-		f, err := mb86.UHFChannelFreqKHz(*ch)
+		f, err := isdbt.UHFChannelFreqKHz(*ch)
 		if err != nil {
 			return err
 		}
