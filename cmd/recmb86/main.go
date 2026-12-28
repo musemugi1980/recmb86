@@ -8,6 +8,9 @@
 //	probe    読み取りだけの確認 (チップ窓、STATE、領域照合)
 //	stage    body を書いて読み戻し、復元する (書き込み可否の測定)
 //	hooktest フック導入、通常読みと PING/PEEK の確認、復元
+//	card     内蔵カードの検出・リセット・ATR・APDU 往復
+//	pump     TS 経路 (リング → bulk IN) の確認
+//	record   フロントエンドを初期化・選局して実 TS を取得する
 package main
 
 import (
@@ -41,6 +44,28 @@ func main() {
 		err = cmdCard(os.Args[2:])
 	case "pump":
 		err = cmdPump(os.Args[2:])
+	case "record":
+		err = cmdRecord(os.Args[2:])
+	case "fzfe":
+		err = cmdFZFE(os.Args[2:])
+	case "peek":
+		err = cmdPeek(os.Args[2:])
+	case "fzscan":
+		err = cmdFZScan(os.Args[2:])
+	case "poke":
+		err = cmdPoke(os.Args[2:])
+	case "fzprobe2":
+		err = cmdFZProbe2(os.Args[2:])
+	case "fzprobe3":
+		err = cmdFZProbe3(os.Args[2:])
+	case "fzprobe4":
+		err = cmdFZProbe4(os.Args[2:])
+	case "fztune":
+		err = cmdFZTune(os.Args[2:])
+	case "fzcaptest":
+		err = cmdFZCapTest(os.Args[2:])
+	case "fzrecord":
+		err = cmdFZRecord(os.Args[2:])
 	default:
 		fmt.Fprintf(os.Stderr, "不明なサブコマンド %q\n", os.Args[1])
 		usage()
@@ -53,7 +78,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "使い方: recmb86 <probe|stage|hooktest|card|pump> [オプション]")
+	fmt.Fprintln(os.Stderr, "使い方: recmb86 <probe|stage|hooktest|card|pump|record> [オプション]")
 	fmt.Fprintln(os.Stderr, "  共通: --target fz|dt295|auto (既定 auto)、--fake、--device パス")
 	fmt.Fprintln(os.Stderr, "  fz のみ: --body-addr 0xEB000 (stage / hooktest)、--boot0 ダンプファイル")
 }
@@ -534,6 +559,784 @@ func min(a, b int) int {
 		return a
 	}
 	return b
+}
+
+// cmdPeek は窓からの読み取りだけの確認 (アドレス空間調査用)。
+func cmdPeek(args []string) error {
+	fs := flag.NewFlagSet("peek", flag.ExitOnError)
+	c := addCommon(fs)
+	addrStr := fs.String("addr", "", "読むアドレス (16 進)")
+	length := fs.Int("len", 16, "読むバイト数")
+	fs.Parse(args)
+
+	addr64, err := strconv.ParseUint(*addrStr, 0, 32)
+	if err != nil {
+		return fmt.Errorf("アドレスの解釈: %w", err)
+	}
+	_, w, closeFn, err := openFresh(c)
+	if err != nil {
+		return err
+	}
+	defer closeFn()
+	data, err := w.Read(uint32(addr64), *length)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("0x%06x: % x\n", addr64, data)
+	return nil
+}
+
+// cmdPoke は窓からの書き込み 1 件だけを行う調査コマンド。
+// 書き込みのあと STATE を読み直して、機器が応答するかを報告する。
+// mode: plain32 (語書き) / mask32 (マスク付き) / hi16 (上位半語マスク付き)
+func cmdPoke(args []string) error {
+	fs := flag.NewFlagSet("poke", flag.ExitOnError)
+	c := addCommon(fs)
+	addrStr := fs.String("addr", "", "書くアドレス (16 進)")
+	valueStr := fs.String("value", "", "値 (16 進)")
+	maskStr := fs.String("mask", "", "マスク (16 進、mask32 のみ)")
+	mode := fs.String("mode", "plain32", "plain32 / mask32 / hi16")
+	fs.Parse(args)
+
+	parse := func(s string) (uint32, error) {
+		v, err := strconv.ParseUint(s, 0, 32)
+		return uint32(v), err
+	}
+	addr, err := parse(*addrStr)
+	if err != nil {
+		return fmt.Errorf("アドレスの解釈: %w", err)
+	}
+	value, err := parse(*valueStr)
+	if err != nil {
+		return fmt.Errorf("値の解釈: %w", err)
+	}
+	_, w, closeFn, err := openFresh(c)
+	if err != nil {
+		return err
+	}
+	defer closeFn()
+	switch *mode {
+	case "plain32":
+		err = w.WriteU32BE(addr, value)
+	case "mask32":
+		var mask uint32
+		mask, err = parse(*maskStr)
+		if err == nil {
+			err = w.WriteMasked32(addr, value, mask)
+		}
+	case "hi16":
+		err = w.Write16Hi(addr, uint16(value))
+	default:
+		return fmt.Errorf("不明な mode %q", *mode)
+	}
+	if err != nil {
+		return fmt.Errorf("書き込み: %w", err)
+	}
+	state, err := w.ReadU16BE(0x82008)
+	if err != nil {
+		return fmt.Errorf("書けたが、その後の STATE 読みが失敗: %w", err)
+	}
+	fmt.Printf("0x%06x へ %s で 0x%08x を書いた。STATE 0x%04x (応答あり)\n", addr, *mode, value, state)
+	return nil
+}
+
+// cmdFZProbe2 は FZ の段階確認を 1 プロセスで行う: 安全と分かった
+// 段から順に進め、各段のあと STATE で生存を確かめる。0xFD8010 には
+// 触らない (FZ では機器が応答しなくなることを確認済み)。
+func cmdFZProbe2(args []string) error {
+	fs := flag.NewFlagSet("fzprobe2", flag.ExitOnError)
+	c := addCommon(fs)
+	fs.Parse(args)
+
+	t, w, closeFn, err := openFresh(c)
+	if err != nil {
+		return err
+	}
+	defer closeFn()
+	if t.Name() != "fz" {
+		return fmt.Errorf("fzprobe2 は fz ターゲット専用")
+	}
+	alive := func(step string) bool {
+		if _, err := w.ReadU16BE(0x82008); err != nil {
+			fmt.Printf("%s のあと応答なし: %v\n", step, err)
+			return false
+		}
+		fmt.Printf("%s: 応答あり\n", step)
+		return true
+	}
+	if err := mb86.FZSetGPIO(w); err != nil {
+		return fmt.Errorf("GPIO 設定: %w", err)
+	}
+	if !alive("GPIO 設定") {
+		return nil
+	}
+	if err := w.WriteMasked32(0xF10114, 0x80080000, 0xFFFF0000); err != nil {
+		return fmt.Errorf("0xF10114: %w", err)
+	}
+	if !alive("0xF10114 上位半語 = 0x8008") {
+		return nil
+	}
+	if err := w.Write16Hi(0xF10118, 0xFFFF); err != nil {
+		return fmt.Errorf("0xF10118: %w", err)
+	}
+	if !alive("0xF10118 クロックゲート全開") {
+		return nil
+	}
+	if err := w.WriteU32BE(0xD01044, 0x00BC0000); err != nil {
+		return fmt.Errorf("取り込みブロックへの書き: %w", err)
+	}
+	if back, err := w.ReadU32BE(0xD01044); err != nil {
+		return fmt.Errorf("取り込みブロックの読み: %w", err)
+	} else {
+		fmt.Printf("取り込みブロック 0xD01044 の読み戻し: 0x%08x (保持 %v)\n", back, back == 0x00BC0000)
+	}
+	if err := mb86.FZI2CClockInit(w); err != nil {
+		return fmt.Errorf("I2C クロック設定: %w", err)
+	}
+	if !alive("I2C クロック設定 (FD8FF8/FF4/FE8/FE4)") {
+		return nil
+	}
+	// コントローラが応答するか、アドレス走査
+	var found []byte
+	for addr := byte(0x08); addr <= 0x77; addr++ {
+		ack, err := mb86.FZI2CTryAddress(w, addr)
+		if err != nil {
+			fmt.Printf("アドレス 0x%02x で走査が止まった: %v\n", addr, err)
+			break
+		}
+		if ack {
+			found = append(found, addr)
+		}
+	}
+	fmt.Printf("ACK があったアドレス: % x\n", found)
+	return nil
+}
+
+// cmdFZProbe3 は I2C コントローラの有効化 (FD8010/FD8014 は
+// 読み→計算→語書き) を試し、アドレス走査まで進める。
+// fzprobe2 の段 (GPIO/ゲート/クロック) は含まない。
+func cmdFZProbe3(args []string) error {
+	fs := flag.NewFlagSet("fzprobe3", flag.ExitOnError)
+	c := addCommon(fs)
+	fs.Parse(args)
+
+	t, w, closeFn, err := openFresh(c)
+	if err != nil {
+		return err
+	}
+	defer closeFn()
+	if t.Name() != "fz" {
+		return fmt.Errorf("fzprobe3 は fz ターゲット専用")
+	}
+	if err := mb86.FZI2CEnable(w); err != nil {
+		return fmt.Errorf("I2C 有効化: %w", err)
+	}
+	if _, err := w.ReadU16BE(0x82008); err != nil {
+		return fmt.Errorf("有効化のあと応答なし: %w", err)
+	}
+	fmt.Println("I2C 有効化をした (応答あり)")
+	var found []byte
+	for addr := byte(0x08); addr <= 0x77; addr++ {
+		ack, err := mb86.FZI2CTryAddress(w, addr)
+		if err != nil {
+			fmt.Printf("アドレス 0x%02x で走査が止まった: %v\n", addr, err)
+			break
+		}
+		if ack {
+			found = append(found, addr)
+		}
+	}
+	fmt.Printf("ACK があったアドレス: % x\n", found)
+	for _, addr := range found {
+		if v, err := mb86.FZI2CBusTransfer(w, addr, []byte{0x80}, 1); err == nil {
+			fmt.Printf("  0x%02x: レジスタ 0x80 → 0x%02x\n", addr, v[0])
+		}
+	}
+	return nil
+}
+
+// cmdFZProbe4 は常駐ファームウェアの SoC 初期化表を再生し、
+// I2C のアドレス走査まで進める。
+func cmdFZProbe4(args []string) error {
+	fs := flag.NewFlagSet("fzprobe4", flag.ExitOnError)
+	c := addCommon(fs)
+	fs.Parse(args)
+
+	t, w, closeFn, err := openFresh(c)
+	if err != nil {
+		return err
+	}
+	defer closeFn()
+	if t.Name() != "fz" {
+		return fmt.Errorf("fzprobe4 は fz ターゲット専用")
+	}
+	if err := mb86.FZSoCReplay(w); err != nil {
+		return fmt.Errorf("SoC 初期化表の再生: %w", err)
+	}
+	if _, err := w.ReadU16BE(0x82008); err != nil {
+		return fmt.Errorf("再生のあと応答なし: %w", err)
+	}
+	fmt.Println("SoC 初期化表を再生した (応答あり)")
+	var found []byte
+	for addr := byte(0x08); addr <= 0x77; addr++ {
+		ack, err := mb86.FZI2CTryAddress(w, addr)
+		if err != nil {
+			fmt.Printf("アドレス 0x%02x で走査が止まった: %v\n", addr, err)
+			break
+		}
+		if ack {
+			found = append(found, addr)
+		}
+	}
+	fmt.Printf("ACK があったアドレス: % x\n", found)
+	for _, addr := range found {
+		if v, err := mb86.FZI2CBusTransfer(w, addr, []byte{0x80}, 1); err == nil {
+			fmt.Printf("  0x%02x: レジスタ 0x80 → 0x%02x\n", addr, v[0])
+		}
+	}
+	return nil
+}
+
+// cmdFZTune は SoC 初期化表の再生 → フロントエンド初期化 →
+// 選局までを行い、ロックと信号強度の生値を報告する。
+func cmdFZTune(args []string) error {
+	fs := flag.NewFlagSet("fztune", flag.ExitOnError)
+	c := addCommon(fs)
+	ch := fs.Int("ch", 27, "UHF チャンネル")
+	fs.Parse(args)
+
+	t, w, closeFn, err := openFresh(c)
+	if err != nil {
+		return err
+	}
+	defer closeFn()
+	if t.Name() != "fz" {
+		return fmt.Errorf("fztune は fz ターゲット専用")
+	}
+	if err := mb86.FZSoCReplay(w); err != nil {
+		return fmt.Errorf("SoC 初期化表の再生: %w", err)
+	}
+	reg03, err := mb86.FZTunerInit(w)
+	if err != nil {
+		return fmt.Errorf("フロントエンド初期化: %w", err)
+	}
+	fmt.Printf("フロントエンド初期化をした (復調器レジスタ 0x03 = 0x%02x)\n", reg03)
+	freq, div := mb86.FZPLLDivider(*ch)
+	locked, raw, err := mb86.FZTune(w, *ch)
+	if err != nil {
+		return fmt.Errorf("選局: %w", err)
+	}
+	fmt.Printf("ch%d (周波数 %d kHz、PLL 分周 %d): ロック %v、信号強度の生値 %d\n",
+		*ch, freq, div, locked, raw)
+	return nil
+}
+
+// cmdFZCapTest は SoC 初期化 → 選局 → 取り込み設定 → 開始まで
+// 行い、書き込み位置が進むかを報告する。
+func cmdFZCapTest(args []string) error {
+	fs := flag.NewFlagSet("fzcaptest", flag.ExitOnError)
+	c := addCommon(fs)
+	ch := fs.Int("ch", 27, "UHF チャンネル")
+	fs.Parse(args)
+
+	t, w, closeFn, err := openFresh(c)
+	if err != nil {
+		return err
+	}
+	defer closeFn()
+	if t.Name() != "fz" {
+		return fmt.Errorf("fzcaptest は fz ターゲット専用")
+	}
+	if err := mb86.FZSoCReplay(w); err != nil {
+		return fmt.Errorf("SoC 初期化表の再生: %w", err)
+	}
+	if _, err := mb86.FZTunerInit(w); err != nil {
+		return fmt.Errorf("フロントエンド初期化: %w", err)
+	}
+	locked, _, err := mb86.FZTune(w, *ch)
+	if err != nil {
+		return fmt.Errorf("選局: %w", err)
+	}
+	fmt.Printf("選局 ch%d: ロック %v\n", *ch, locked)
+	if err := mb86.FZCapStart(w); err != nil {
+		return fmt.Errorf("取り込み設定: %w", err)
+	}
+	fmt.Println("取り込み設定をした (書き込み保持を確認)")
+	defer mb86.FZCapStop(w)
+	if err := mb86.FZCapRun(w); err != nil {
+		return fmt.Errorf("取り込み開始: %w", err)
+	}
+	for i := 0; i < 6; i++ {
+		time.Sleep(500 * time.Millisecond)
+		wptr, err := mb86.FZCapWptr(w)
+		if err != nil {
+			return fmt.Errorf("書き込み位置の読み: %w", err)
+		}
+		fmt.Printf("書き込み位置: 0x%05x\n", wptr)
+	}
+	// リング先頭 (窓アドレス 0x38EC00) を直接読んで、
+	// タイムスタンプ + TS らしい並びかを見る
+	ring, err := w.Read(0x38EC00, 192*2)
+	if err != nil {
+		return fmt.Errorf("リングの直接読み: %w", err)
+	}
+	fmt.Printf("リング先頭: % x\n", ring[:16])
+	fmt.Printf("単位の先頭 +4 のバイト: 0x%02x (TS 同期なら 0x47)\n", ring[4])
+	fmt.Printf("次の単位 +4 のバイト: 0x%02x\n", ring[192+4])
+	return nil
+}
+
+// cmdFZRecord は FZ 系の実 TS 取得: SoC 初期化表の再生 →
+// フロントエンド初期化と選局 → 取り込み設定 → body 導入 →
+// bulk 受信を始めてからライタ開始 → 書き込み位置を見ながら
+// PUMP を繰り返し、192 バイト単位から TS を取り出す。
+func cmdFZRecord(args []string) error {
+	fs := flag.NewFlagSet("fzrecord", flag.ExitOnError)
+	c := addCommon(fs)
+	ch := fs.Int("ch", 27, "UHF 物理チャンネル")
+	seconds := fs.Int("seconds", 5, "受信する秒数")
+	outPath := fs.String("out", "", "TS の出力ファイル (既定 fzrecord_ch<ch>.ts)")
+	rawPath := fs.String("raw-out", "", "単位切り分け前のバイト列の出力ファイル (任意)")
+	fs.Parse(args)
+
+	out := *outPath
+	if out == "" {
+		out = fmt.Sprintf("fzrecord_ch%d.ts", *ch)
+	}
+	t, w, closeFn, err := openFresh(c)
+	if err != nil {
+		return err
+	}
+	defer closeFn()
+	if t.Name() != "fz" {
+		return fmt.Errorf("fzrecord は fz ターゲット専用")
+	}
+	orig, err := mb86.SaveOriginals(t, w)
+	if err != nil {
+		return err
+	}
+	if err := mb86.FZSoCReplay(w); err != nil {
+		return fmt.Errorf("SoC 初期化表の再生: %w", err)
+	}
+	if _, err := mb86.FZTunerInit(w); err != nil {
+		return fmt.Errorf("フロントエンド初期化: %w", err)
+	}
+	locked, raw, err := mb86.FZTune(w, *ch)
+	if err != nil {
+		return fmt.Errorf("選局: %w", err)
+	}
+	fmt.Printf("選局した: ch%d、ロック %v、信号強度の生値 %d\n", *ch, locked, raw)
+	if !locked {
+		return fmt.Errorf("ロックしなかった (アンテナやチャンネルを確認)")
+	}
+	time.Sleep(500 * time.Millisecond)
+
+	cleanup := func() {
+		_ = mb86.FZCapStop(w)
+		if err := mb86.Restore(t, w, orig); err != nil {
+			fmt.Fprintln(os.Stderr, "警告: 復元に失敗した。挿し直しが必要:", err)
+		} else {
+			fmt.Println("原状へ復元した")
+		}
+	}
+	if err := mb86.FZCapStart(w); err != nil {
+		return fmt.Errorf("取り込み設定: %w", err)
+	}
+	if err := mb86.InstallBody(t, w); err != nil {
+		cleanup()
+		return fmt.Errorf("body の書き込み: %w", err)
+	}
+	if err := t.InstallHook(w); err != nil {
+		cleanup()
+		return fmt.Errorf("フックの書き込み: %w", err)
+	}
+	fmt.Println("フックを差した")
+
+	chunks, stopStream, err := w.StartBulkIn(0x81, 16, 8192, 128)
+	if err != nil {
+		cleanup()
+		return fmt.Errorf("bulk 受信の開始: %w", err)
+	}
+	var rawBuf []byte
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for chunk := range chunks {
+			rawBuf = append(rawBuf, chunk...)
+		}
+	}()
+	if err := mb86.FZCapRun(w); err != nil {
+		stopStream()
+		<-done
+		cleanup()
+		return fmt.Errorf("取り込み開始: %w", err)
+	}
+	fmt.Println("取り込みを開始した")
+
+	var ringPos uint32
+	var rptr uint32
+	seq := uint32(1)
+	pumpErrs := 0
+	deadline := time.Now().Add(time.Duration(*seconds) * time.Second)
+	for time.Now().Before(deadline) {
+		wptr, err := mb86.FZCapWptr(w)
+		if err != nil {
+			pumpErrs++
+			if pumpErrs >= 5 {
+				stopStream()
+				<-done
+				cleanup()
+				return fmt.Errorf("書き込み位置の読み: %w", err)
+			}
+			time.Sleep(5 * time.Millisecond)
+			continue
+		}
+		avail := (wptr + mb86.RingSize - ringPos) % mb86.RingSize
+		packets := avail / 512 / 16 * 16
+		if packets == 0 {
+			time.Sleep(1 * time.Millisecond)
+			continue
+		}
+		if packets > 128 {
+			packets = 128
+		}
+		seq++
+		pkt := mb86.BuildPacket(t, seq, mb86.OpPump, packets, 0x200000)
+		binary.BigEndian.PutUint32(pkt[20:], 0x8138EC00+ringPos)
+		resp, err := t.Exchange(w, pkt)
+		if err != nil {
+			pumpErrs++
+			if pumpErrs >= 5 {
+				stopStream()
+				<-done
+				cleanup()
+				return fmt.Errorf("PUMP の交換: %w", err)
+			}
+			continue
+		}
+		if st := mb86.PacketWord(resp, 8); st != mb86.StatusOK || mb86.PacketWord(resp, 12) != packets {
+			pumpErrs++
+			if pumpErrs >= 5 {
+				stopStream()
+				<-done
+				cleanup()
+				return fmt.Errorf("PUMP が失敗 (状態 %d、送出 %d / %d)", st, mb86.PacketWord(resp, 12), packets)
+			}
+			continue
+		}
+		pumpErrs = 0
+		ringPos = (ringPos + packets*512) % mb86.RingSize
+		if floor := ringPos / mb86.RingUnit * mb86.RingUnit; floor != rptr {
+			if err := mb86.FZCapSetRptr(w, floor); err == nil {
+				rptr = floor
+			}
+		}
+	}
+	_ = mb86.FZCapStop(w)
+	stopStream()
+	<-done
+	fmt.Printf("bulk IN 0x81: %d バイト受けた\n", len(rawBuf))
+	if *rawPath != "" {
+		if err := os.WriteFile(*rawPath, rawBuf, 0o644); err != nil {
+			fmt.Fprintln(os.Stderr, "警告: raw の書き出しに失敗:", err)
+		}
+	}
+	ts, st := mb86.StripUnits(rawBuf)
+	mb86.CheckTS(ts, &st)
+	if err := os.WriteFile(out, ts, 0o644); err != nil {
+		cleanup()
+		return fmt.Errorf("TS の書き出し: %w", err)
+	}
+	fmt.Printf("TS: %d 単位 → %d パケット (%d バイト)、読み飛ばし %d バイト、TEI %d、連続性の飛び %d、重複 %d\n",
+		st.Units, st.Packets, len(ts), st.Skipped, st.TEI, st.Continuity, st.Duplicates)
+	fmt.Printf("書き出し: %s\n", out)
+	cleanup()
+	return nil
+}
+
+// cmdFZScan は FZ の SoC 初期化 (クロックゲート + I2C 準備) の
+// あと、I2C バスを走査して ACK のあるアドレスを探す調査コマンド。
+// あわせて取り込みブロックの書き込み保持も確かめる。
+func cmdFZScan(args []string) error {
+	fs := flag.NewFlagSet("fzscan", flag.ExitOnError)
+	c := addCommon(fs)
+	fs.Parse(args)
+
+	t, w, closeFn, err := openFresh(c)
+	if err != nil {
+		return err
+	}
+	defer closeFn()
+	if t.Name() != "fz" {
+		return fmt.Errorf("fzscan は fz ターゲット専用")
+	}
+	if err := mb86.FZSetGPIO(w); err != nil {
+		return fmt.Errorf("GPIO 設定: %w", err)
+	}
+	if err := mb86.FZSoCInit(w); err != nil {
+		return fmt.Errorf("SoC 初期化: %w", err)
+	}
+	fmt.Println("SoC 初期化をした (クロックゲート全開、I2C 準備)")
+
+	// 取り込みブロックの書き込み保持 (ゲートが開いているか)
+	if err := w.WriteU32BE(0xD01044, 0x00BC0000); err != nil {
+		return fmt.Errorf("取り込みブロックへの書き: %w", err)
+	}
+	back, err := w.ReadU32BE(0xD01044)
+	if err != nil {
+		return fmt.Errorf("取り込みブロックの読み: %w", err)
+	}
+	fmt.Printf("取り込みブロック 0xD01044: 0x%08x を書いて読み戻し 0x%08x (保持 %v)\n",
+		0x00BC0000, back, back == 0x00BC0000)
+
+	found, err := mb86.FZI2CScan(w)
+	if err != nil {
+		return fmt.Errorf("I2C 走査: %w", err)
+	}
+	fmt.Printf("I2C で ACK があったアドレス: % x\n", found)
+	for _, addr := range found {
+		if v, err := mb86.FZI2CBusTransfer(w, addr, []byte{0x80}, 1); err == nil {
+			fmt.Printf("  0x%02x: レジスタ 0x80 → 0x%02x\n", addr, v[0])
+		}
+	}
+	return nil
+}
+
+// cmdFZFE は FZ 系フロントエンドの確認: GPIO 設定 → チューナー
+// 初期化 → 選局 → ロック判定と信号強度の読みまで (取り込みはしない)。
+func cmdFZFE(args []string) error {
+	fs := flag.NewFlagSet("fzfe", flag.ExitOnError)
+	c := addCommon(fs)
+	ch := fs.Int("ch", 27, "UHF 物理チャンネル (13–52)")
+	fs.Parse(args)
+
+	t, w, closeFn, err := openFresh(c)
+	if err != nil {
+		return err
+	}
+	defer closeFn()
+	if t.Name() != "fz" {
+		return fmt.Errorf("fzfe は fz ターゲット専用")
+	}
+	if err := mb86.FZSetGPIO(w); err != nil {
+		return fmt.Errorf("GPIO 設定: %w", err)
+	}
+	reg03, err := mb86.FZTunerInit(w)
+	if err != nil {
+		return fmt.Errorf("チューナー初期化: %w", err)
+	}
+	fmt.Printf("チューナー初期化をした (復調器レジスタ 0x03 = 0x%02x)\n", reg03)
+	locked, raw, err := mb86.FZTune(w, *ch)
+	if err != nil {
+		return fmt.Errorf("選局: %w", err)
+	}
+	fmt.Printf("選局した: ch%d、ロック %v、信号強度の生値 %d\n", *ch, locked, raw)
+	if !locked {
+		return fmt.Errorf("ロックしなかった (アンテナやチャンネルを確認)")
+	}
+	return nil
+}
+
+// cmdRecord は実 TS の取得 (DT295 系のみ): フロントエンドの
+// 初期化と選局 → 取り込みブロックの設定 → body 導入 → bulk 受信を
+// 始めてからライタ開始 → 書き込み位置を見ながら PUMP を繰り返し、
+// 192 バイト単位の列からタイムスタンプを落として TS ファイルへ
+// 書く。終了時は逆順に止めて原状へ戻す。
+func cmdRecord(args []string) error {
+	fs := flag.NewFlagSet("record", flag.ExitOnError)
+	c := addCommon(fs)
+	ch := fs.Int("ch", 27, "UHF 物理チャンネル (13–52)")
+	freqKHz := fs.Int("freq-khz", 0, "周波数の直接指定 (kHz、--ch より優先)")
+	seconds := fs.Int("seconds", 5, "受信する秒数")
+	outPath := fs.String("out", "", "TS の出力ファイル (既定 record_ch<ch>.ts)")
+	rawPath := fs.String("raw-out", "", "単位切り分け前のバイト列の出力ファイル (任意)")
+	fs.Parse(args)
+
+	freq := uint32(*freqKHz)
+	if freq == 0 {
+		f, err := mb86.UHFChannelFreqKHz(*ch)
+		if err != nil {
+			return err
+		}
+		freq = f
+	}
+	out := *outPath
+	if out == "" {
+		out = fmt.Sprintf("record_ch%d.ts", *ch)
+	}
+
+	t, w, closeFn, err := openFresh(c)
+	if err != nil {
+		return err
+	}
+	defer closeFn()
+	if t.Name() != "dt295" {
+		return fmt.Errorf("record は dt295 ターゲット専用")
+	}
+	orig, err := mb86.SaveOriginals(t, w)
+	if err != nil {
+		return err
+	}
+
+	if err := mb86.BoardOpen(w); err != nil {
+		return fmt.Errorf("チップ側の設定: %w", err)
+	}
+	if err := mb86.FEInit(w); err != nil {
+		return fmt.Errorf("フロントエンド初期化: %w", err)
+	}
+	if err := mb86.FETune(w, freq); err != nil {
+		return fmt.Errorf("選局 (%d kHz): %w", freq, err)
+	}
+	fmt.Printf("選局した: %d kHz (ch%d)\n", freq, *ch)
+	locked := false
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
+		ok, err := mb86.FELocked(w)
+		if err != nil {
+			return fmt.Errorf("ロック判定: %w", err)
+		}
+		if ok {
+			locked = true
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if !locked {
+		return fmt.Errorf("10 秒以内にロックしなかった (アンテナやチャンネルを確認)")
+	}
+	if cnr, err := mb86.FECNRaw(w); err == nil {
+		fmt.Printf("ロックした (C/N 生値 %d、小さいほど良い)\n", cnr)
+	} else {
+		fmt.Println("ロックした")
+	}
+	// ロックから少し置いてから取り込みを始める
+	time.Sleep(500 * time.Millisecond)
+
+	cleanup := func() {
+		_ = mb86.CapStop(w)
+		if err := mb86.Restore(t, w, orig); err != nil {
+			fmt.Fprintln(os.Stderr, "警告: 復元に失敗した。挿し直しが必要:", err)
+		} else {
+			fmt.Println("原状へ復元した")
+		}
+		_ = mb86.WindowRestoreBase(w)
+	}
+
+	if err := mb86.CapStart(w); err != nil {
+		_ = mb86.WindowRestoreBase(w)
+		return fmt.Errorf("取り込み設定: %w", err)
+	}
+	if err := mb86.InstallBody(t, w); err != nil {
+		cleanup()
+		return fmt.Errorf("body の書き込み: %w", err)
+	}
+	if err := t.InstallHook(w); err != nil {
+		cleanup()
+		return fmt.Errorf("フックの書き込み: %w", err)
+	}
+	fmt.Println("フックを差した")
+
+	chunks, stopStream, err := w.StartBulkIn(0x81, 16, 8192, 128)
+	if err != nil {
+		cleanup()
+		return fmt.Errorf("bulk 受信の開始: %w", err)
+	}
+	var raw []byte
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for chunk := range chunks {
+			raw = append(raw, chunk...)
+		}
+	}()
+
+	if err := mb86.CapRun(w); err != nil {
+		stopStream()
+		<-done
+		cleanup()
+		return fmt.Errorf("ライタ開始: %w", err)
+	}
+	fmt.Println("取り込みを開始した")
+
+	var ringPos uint32
+	var rptr uint32
+	seq := uint32(1)
+	pumpErrs := 0
+	deadline := time.Now().Add(time.Duration(*seconds) * time.Second)
+	for time.Now().Before(deadline) {
+		wptr, err := mb86.CapWptr(w)
+		if err != nil {
+			pumpErrs++
+			if pumpErrs >= 5 {
+				stopStream()
+				<-done
+				cleanup()
+				return fmt.Errorf("書き込み位置の読み: %w", err)
+			}
+			time.Sleep(5 * time.Millisecond)
+			continue
+		}
+		avail := (wptr + mb86.RingSize - ringPos) % mb86.RingSize
+		packets := avail / 512 / 16 * 16
+		if packets == 0 {
+			time.Sleep(1 * time.Millisecond)
+			continue
+		}
+		if packets > 128 {
+			packets = 128
+		}
+		seq++
+		pkt := mb86.BuildPacket(t, seq, mb86.OpPump, packets, 0x200000)
+		binary.BigEndian.PutUint32(pkt[20:], 0x8138EC00+ringPos)
+		resp, err := t.Exchange(w, pkt)
+		if err != nil {
+			pumpErrs++
+			if pumpErrs >= 5 {
+				stopStream()
+				<-done
+				cleanup()
+				return fmt.Errorf("PUMP の交換: %w", err)
+			}
+			continue
+		}
+		if st := mb86.PacketWord(resp, 8); st != mb86.StatusOK || mb86.PacketWord(resp, 12) != packets {
+			pumpErrs++
+			if pumpErrs >= 5 {
+				stopStream()
+				<-done
+				cleanup()
+				return fmt.Errorf("PUMP が失敗 (状態 %d、送出 %d / %d)", st, mb86.PacketWord(resp, 12), packets)
+			}
+			continue
+		}
+		pumpErrs = 0
+		ringPos = (ringPos + packets*512) % mb86.RingSize
+		if floor := ringPos / mb86.RingUnit * mb86.RingUnit; floor != rptr {
+			if err := mb86.CapSetRptr(w, floor); err == nil {
+				rptr = floor
+			}
+		}
+	}
+	_ = mb86.CapStop(w)
+	stopStream()
+	<-done
+	fmt.Printf("bulk IN 0x81: %d バイト受けた\n", len(raw))
+
+	if *rawPath != "" {
+		if err := os.WriteFile(*rawPath, raw, 0o644); err != nil {
+			fmt.Fprintln(os.Stderr, "警告: raw の書き出しに失敗:", err)
+		}
+	}
+	ts, st := mb86.StripUnits(raw)
+	mb86.CheckTS(ts, &st)
+	if err := os.WriteFile(out, ts, 0o644); err != nil {
+		cleanup()
+		return fmt.Errorf("TS の書き出し: %w", err)
+	}
+	fmt.Printf("TS: %d 単位 → %d パケット (%d バイト)、読み飛ばし %d バイト、TEI %d、連続性の飛び %d、重複 %d\n",
+		st.Units, st.Packets, len(ts), st.Skipped, st.TEI, st.Continuity, st.Duplicates)
+	fmt.Printf("書き出し: %s\n", out)
+	cleanup()
+	return nil
 }
 
 var _ = usbdev.ID{}

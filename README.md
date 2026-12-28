@@ -65,7 +65,15 @@
    `--apdu <16進>` を付けると、ATR の解析 (速度・IFSC・EDC) →
    速度切り替え → T=1 初期化 (RESYNCH / IFS) → APDU 1 往復まで
    行う (T=1 の連結・WTX・再送に対応)
-5. `pump` — TS 経路の確認 (DT295 系のみ)。MEMTEST で SDRAM の
+5. `record` — 実 TS の取得 (DT295 系のみ)。チップ側の設定 →
+   I2C 準備 → フロントエンド初期化 (復調器 TC90522 系 + チューナー
+   MxL603 系) → 選局 (`--ch` の UHF チャンネル、または
+   `--freq-khz`) → ロック確認 → 取り込みブロック設定 → bulk 受信を
+   始めてからライタ開始 → 書き込み位置を見ながら PUMP を繰り返す。
+   届いた 192 バイト単位 (タイムスタンプ + TS) は位相を探し直して
+   切り分け、`--out` の TS ファイルへ書く。`--seconds` で受信時間、
+   `--raw-out` で切り分け前のバイト列も残せる
+6. `pump` — TS 経路の確認 (DT295 系のみ)。MEMTEST で SDRAM の
    到達性を見て、bulk IN の受信 (512 バイト URB の非同期ストリーム)
    を先に始めてから、PUMP でリング (0x8138EC00、0x30000 バイト)
    から EP1 (bulk IN 0x81) へ 512 バイト単位で送り、届いた
@@ -125,3 +133,39 @@ sh tools/build_body.sh 0xEB000
   90 32 (19 バイト、SW 9000) と 90 30 (61 バイト、返り値
   0x2100、CA システム ID 0x0005) の往復を確認。FZ 系は
   リセットの third が 0 でないと ATR が来ない (DT295 系は 8)
+- 2026-12-28 PIX-DT295 Rev.02 (06b8:105c): probe / hooktest
+  (PING・MEMTEST) / pump (bulk 2048 バイト) / card + APDU
+  (90 32・90 30 とも SW 9000) すべて通過
+- 2026-12-28 実 TS: PIX-DT295 Rev.02 で ch27 をロック
+  (C/N 生値 約 2000) し、record で 5 秒ぶん取得。実 PID
+  (映像 0x0100 など) は TEI 0・連続性の飛び 0・重複 0
+  (ヌルパケットを除く)
+- 2026-12-28 実 TS (FZ 系): GV-DTX051 で純 boot0 直接ルート
+  (SoC 初期化表の再生 → I2C コントローラ直接駆動 → 選局 →
+  取り込み → body の PUMP) で ch27 をロックし、fzrecord で
+  10 秒ぶん取得。114,730 パケット、TEI 0・連続性の飛び 0・
+  重複 0
+
+## ライセンス
+
+MIT License
+
+Copyright (c) 2026 musemugi1980
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

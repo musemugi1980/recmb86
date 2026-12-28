@@ -151,6 +151,39 @@ func (w *Window) WriteOnce(addr uint32, data []byte) error {
 	return nil
 }
 
+// WriteMasked32 はマスク付き書き込み (wValue 下位ビット 1) で
+// 32 ビット語の一部を書く。データは値 4 バイト + マスク 4 バイトで、
+// boot0 が *addr = (*addr & ~mask) | (value & mask) を行う。
+// レジスターの部分更新 (チップ側の設定、I2C、取り込みブロック) 用。
+func (w *Window) WriteMasked32(addr, value, mask uint32) error {
+	if err := checkAddr(addr, 4); err != nil {
+		return err
+	}
+	var data [8]byte
+	binary.BigEndian.PutUint32(data[0:], value)
+	binary.BigEndian.PutUint32(data[4:], mask)
+	value16, index := splitAddr(addr)
+	got, err := w.t.Control(rtWindowOut, reqWindow, value16|1, index, data[:], timeoutMS)
+	if err != nil {
+		return fmt.Errorf("窓マスク書き 0x%x: %w", addr, err)
+	}
+	if got != len(data) {
+		return fmt.Errorf("窓マスク書き 0x%x: %d バイト送って %d バイト", addr, len(data), got)
+	}
+	return nil
+}
+
+// Write16Hi は語の上位 16 ビットだけを書く (マスク付き書き込み)。
+func (w *Window) Write16Hi(addr uint32, value uint16) error {
+	return w.WriteMasked32(addr, uint32(value)<<16, 0xFFFF0000)
+}
+
+// ControlRaw はベンダリクエストを直接送る (FZ の I2C プロキシ
+// 0xBD など、窓以外の要求用)。
+func (w *Window) ControlRaw(requestType, request byte, value, index uint16, data []byte) (int, error) {
+	return w.t.Control(requestType, request, value, index, data, timeoutMS)
+}
+
 // bulkReader は bulk IN を持つ転送先 (usbfs.Device)。
 type bulkReader interface {
 	BulkRead(endpoint uint8, length int, timeoutMS uint32) ([]byte, error)
