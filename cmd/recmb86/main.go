@@ -19,7 +19,10 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/signal"
 	"strconv"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/musemugi1980/reccommon/isdbt"
@@ -156,7 +159,10 @@ func fzWithAddr(s string) (mb86.Target, error) {
 func cmdTorneFE(args []string) error {
 	fs := flag.NewFlagSet("tornefe", flag.ExitOnError)
 	c := addCommon(fs)
-	ch := fs.Int("ch", 27, "UHF 物理チャンネル (13–52)")
+	var chVal int
+	fs.IntVar(&chVal, "channel", 27, "UHF 物理チャンネル (13–52)")
+	fs.IntVar(&chVal, "ch", 27, "同上 (--channel の旧名)")
+	ch := &chVal
 	fs.Parse(args)
 	t, w, closeFn, err := openFresh(c)
 	if err != nil {
@@ -907,7 +913,10 @@ func cmdFZProbe4(args []string) error {
 func cmdFZTune(args []string) error {
 	fs := flag.NewFlagSet("fztune", flag.ExitOnError)
 	c := addCommon(fs)
-	ch := fs.Int("ch", 27, "UHF チャンネル")
+	var chVal int
+	fs.IntVar(&chVal, "channel", 27, "UHF チャンネル")
+	fs.IntVar(&chVal, "ch", 27, "同上 (--channel の旧名)")
+	ch := &chVal
 	fs.Parse(args)
 
 	t, w, closeFn, err := openFresh(c)
@@ -941,7 +950,10 @@ func cmdFZTune(args []string) error {
 func cmdFZCapTest(args []string) error {
 	fs := flag.NewFlagSet("fzcaptest", flag.ExitOnError)
 	c := addCommon(fs)
-	ch := fs.Int("ch", 27, "UHF チャンネル")
+	var chVal int
+	fs.IntVar(&chVal, "channel", 27, "UHF チャンネル")
+	fs.IntVar(&chVal, "ch", 27, "同上 (--channel の旧名)")
+	ch := &chVal
 	fs.Parse(args)
 
 	t, w, closeFn, err := openFresh(c)
@@ -1011,7 +1023,7 @@ func recordFZ(t mb86.Target, w *mb86.Window, ch, seconds int, out, rawOut string
 	if err != nil {
 		return fmt.Errorf("選局: %w", err)
 	}
-	fmt.Printf("選局した: ch%d、ロック %v、信号強度の生値 %d\n", ch, locked, raw)
+	fmt.Fprintf(os.Stderr, "選局した: ch%d、ロック %v、信号強度の生値 %d\n", ch, locked, raw)
 	if !locked {
 		return fmt.Errorf("ロックしなかった (アンテナやチャンネルを確認)")
 	}
@@ -1022,7 +1034,7 @@ func recordFZ(t mb86.Target, w *mb86.Window, ch, seconds int, out, rawOut string
 		if err := mb86.Restore(t, w, orig); err != nil {
 			fmt.Fprintln(os.Stderr, "警告: 復元に失敗した。挿し直しが必要:", err)
 		} else {
-			fmt.Println("原状へ復元した")
+			fmt.Fprintln(os.Stderr, "原状へ復元した")
 		}
 	}
 	if err := mb86.FZCapStart(w); err != nil {
@@ -1036,7 +1048,7 @@ func recordFZ(t mb86.Target, w *mb86.Window, ch, seconds int, out, rawOut string
 		cleanup()
 		return fmt.Errorf("フックの書き込み: %w", err)
 	}
-	fmt.Println("フックを差した")
+	fmt.Fprintln(os.Stderr, "フックを差した")
 
 	chunks, stopStream, err := w.StartBulkIn(0x81, 16, 8192, 128)
 	if err != nil {
@@ -1057,14 +1069,14 @@ func recordFZ(t mb86.Target, w *mb86.Window, ch, seconds int, out, rawOut string
 		cleanup()
 		return fmt.Errorf("取り込み開始: %w", err)
 	}
-	fmt.Println("取り込みを開始した")
+	fmt.Fprintln(os.Stderr, "取り込みを開始した")
 
 	var ringPos uint32
 	var rptr uint32
 	seq := uint32(1)
 	pumpErrs := 0
-	deadline := time.Now().Add(time.Duration(seconds) * time.Second)
-	for time.Now().Before(deadline) {
+	deadline := recordDeadline(seconds)
+	for recordActive(deadline) {
 		wptr, err := mb86.FZCapWptr(w)
 		if err != nil {
 			pumpErrs++
@@ -1121,7 +1133,7 @@ func recordFZ(t mb86.Target, w *mb86.Window, ch, seconds int, out, rawOut string
 	_ = mb86.FZCapStop(w)
 	stopStream()
 	<-done
-	fmt.Printf("bulk IN 0x81: %d バイト受けた\n", len(rawBuf))
+	fmt.Fprintf(os.Stderr, "bulk IN 0x81: %d バイト受けた\n", len(rawBuf))
 	if rawOut != "" {
 		if err := os.WriteFile(rawOut, rawBuf, 0o644); err != nil {
 			fmt.Fprintln(os.Stderr, "警告: raw の書き出しに失敗:", err)
@@ -1129,13 +1141,13 @@ func recordFZ(t mb86.Target, w *mb86.Window, ch, seconds int, out, rawOut string
 	}
 	ts, st := rects.StripUnits(rawBuf)
 	rects.CheckTS(ts, &st)
-	if err := os.WriteFile(out, ts, 0o644); err != nil {
+	if err := writeTSOut(out, ts); err != nil {
 		cleanup()
 		return fmt.Errorf("TS の書き出し: %w", err)
 	}
-	fmt.Printf("TS: %d 単位 → %d パケット (%d バイト)、読み飛ばし %d バイト、TEI %d、連続性の飛び %d、重複 %d\n",
+	fmt.Fprintf(os.Stderr, "TS: %d 単位 → %d パケット (%d バイト)、読み飛ばし %d バイト、TEI %d、連続性の飛び %d、重複 %d\n",
 		st.Units, st.Packets, len(ts), st.Skipped, st.TEI, st.Continuity, st.Duplicates)
-	fmt.Printf("書き出し: %s\n", out)
+	fmt.Fprintf(os.Stderr, "書き出し: %s\n", out)
 	cleanup()
 	return nil
 }
@@ -1176,9 +1188,9 @@ func recordXZ(t mb86.Target, w *mb86.Window, ch, seconds int, out, rawOut string
 		return fmt.Errorf("10 秒以内にロックしなかった (アンテナやチャンネルを確認)")
 	}
 	if cnr, err := mb86.XZFECNRaw(w); err == nil {
-		fmt.Printf("選局した: ch%d、ロックした (C/N の生値 %d)\n", ch, cnr)
+		fmt.Fprintf(os.Stderr, "選局した: ch%d、ロックした (C/N の生値 %d)\n", ch, cnr)
 	} else {
-		fmt.Printf("選局した: ch%d、ロックした\n", ch)
+		fmt.Fprintf(os.Stderr, "選局した: ch%d、ロックした\n", ch)
 	}
 	time.Sleep(500 * time.Millisecond)
 
@@ -1187,7 +1199,7 @@ func recordXZ(t mb86.Target, w *mb86.Window, ch, seconds int, out, rawOut string
 		if err := mb86.Restore(t, w, orig); err != nil {
 			fmt.Fprintln(os.Stderr, "警告: 復元に失敗した。挿し直しが必要:", err)
 		} else {
-			fmt.Println("原状へ復元した")
+			fmt.Fprintln(os.Stderr, "原状へ復元した")
 		}
 	}
 	if err := mb86.FZCapStart(w); err != nil {
@@ -1201,7 +1213,7 @@ func recordXZ(t mb86.Target, w *mb86.Window, ch, seconds int, out, rawOut string
 		cleanup()
 		return fmt.Errorf("フックの書き込み: %w", err)
 	}
-	fmt.Println("フックを差した")
+	fmt.Fprintln(os.Stderr, "フックを差した")
 
 	chunks, stopStream, err := w.StartBulkIn(0x81, 16, 8192, 128)
 	if err != nil {
@@ -1222,14 +1234,14 @@ func recordXZ(t mb86.Target, w *mb86.Window, ch, seconds int, out, rawOut string
 		cleanup()
 		return fmt.Errorf("取り込み開始: %w", err)
 	}
-	fmt.Println("取り込みを開始した")
+	fmt.Fprintln(os.Stderr, "取り込みを開始した")
 
 	var ringPos uint32
 	var rptr uint32
 	seq := uint32(1)
 	pumpErrs := 0
-	deadline := time.Now().Add(time.Duration(seconds) * time.Second)
-	for time.Now().Before(deadline) {
+	deadline := recordDeadline(seconds)
+	for recordActive(deadline) {
 		wptr, err := mb86.FZCapWptr(w)
 		if err != nil {
 			pumpErrs++
@@ -1286,7 +1298,7 @@ func recordXZ(t mb86.Target, w *mb86.Window, ch, seconds int, out, rawOut string
 	_ = mb86.FZCapStop(w)
 	stopStream()
 	<-done
-	fmt.Printf("bulk IN 0x81: %d バイト受けた\n", len(rawBuf))
+	fmt.Fprintf(os.Stderr, "bulk IN 0x81: %d バイト受けた\n", len(rawBuf))
 	if rawOut != "" {
 		if err := os.WriteFile(rawOut, rawBuf, 0o644); err != nil {
 			fmt.Fprintln(os.Stderr, "警告: raw の書き出しに失敗:", err)
@@ -1294,13 +1306,13 @@ func recordXZ(t mb86.Target, w *mb86.Window, ch, seconds int, out, rawOut string
 	}
 	ts, st := rects.StripUnits(rawBuf)
 	rects.CheckTS(ts, &st)
-	if err := os.WriteFile(out, ts, 0o644); err != nil {
+	if err := writeTSOut(out, ts); err != nil {
 		cleanup()
 		return fmt.Errorf("TS の書き出し: %w", err)
 	}
-	fmt.Printf("TS: %d 単位 → %d パケット (%d バイト)、読み飛ばし %d バイト、TEI %d、連続性の飛び %d、重複 %d\n",
+	fmt.Fprintf(os.Stderr, "TS: %d 単位 → %d パケット (%d バイト)、読み飛ばし %d バイト、TEI %d、連続性の飛び %d、重複 %d\n",
 		st.Units, st.Packets, len(ts), st.Skipped, st.TEI, st.Continuity, st.Duplicates)
-	fmt.Printf("書き出し: %s\n", out)
+	fmt.Fprintf(os.Stderr, "書き出し: %s\n", out)
 	cleanup()
 	return nil
 }
@@ -1358,7 +1370,10 @@ func cmdFZScan(args []string) error {
 func cmdFZFE(args []string) error {
 	fs := flag.NewFlagSet("fzfe", flag.ExitOnError)
 	c := addCommon(fs)
-	ch := fs.Int("ch", 27, "UHF 物理チャンネル (13–52)")
+	var chVal int
+	fs.IntVar(&chVal, "channel", 27, "UHF 物理チャンネル (13–52)")
+	fs.IntVar(&chVal, "ch", 27, "同上 (--channel の旧名)")
+	ch := &chVal
 	fs.Parse(args)
 
 	t, w, closeFn, err := openFresh(c)
@@ -1392,14 +1407,51 @@ func cmdFZFE(args []string) error {
 // 初期化と選局 → 取り込みブロックの設定 → body 導入 → bulk 受信を
 // 始めてからライタ開始 → 書き込み位置を見ながら PUMP を繰り返し、
 // 192 バイト単位の列からタイムスタンプを落として TS ファイルへ
+// recordStop は --duration 0 (Ctrl-C まで) のときに信号で立てる。
+var recordStop atomic.Bool
+
+// recordDeadline は受信の締め切りを返す。duration が 0 以下なら
+// ゼロ値 (締め切りなし) で、recordActive は信号が来るまで真。
+func recordDeadline(duration int) time.Time {
+	if duration <= 0 {
+		return time.Time{}
+	}
+	return time.Now().Add(time.Duration(duration) * time.Second)
+}
+
+func recordActive(deadline time.Time) bool {
+	if recordStop.Load() {
+		return false
+	}
+	if deadline.IsZero() {
+		return true
+	}
+	return time.Now().Before(deadline)
+}
+
+// writeTSOut は TS を out へ書く。"-" なら標準出力。
+func writeTSOut(out string, ts []byte) error {
+	if out == "-" {
+		_, err := os.Stdout.Write(ts)
+		return err
+	}
+	return os.WriteFile(out, ts, 0o644)
+}
+
 // 書く。終了時は逆順に止めて原状へ戻す。
 func cmdRecord(args []string) error {
 	fs := flag.NewFlagSet("record", flag.ExitOnError)
 	c := addCommon(fs)
-	ch := fs.Int("ch", 27, "UHF 物理チャンネル (13–52)")
-	freqKHz := fs.Int("freq-khz", 0, "周波数の直接指定 (kHz、--ch より優先)")
-	seconds := fs.Int("seconds", 5, "受信する秒数")
-	outPath := fs.String("out", "", "TS の出力ファイル (既定 record_ch<ch>.ts)")
+	var chVal int
+	fs.IntVar(&chVal, "channel", 27, "UHF 物理チャンネル (13–52)")
+	fs.IntVar(&chVal, "ch", 27, "同上 (--channel の旧名)")
+	ch := &chVal
+	freqKHz := fs.Int("freq-khz", 0, "周波数の直接指定 (kHz、--channel より優先)")
+	var durVal int
+	fs.IntVar(&durVal, "duration", 10, "受信する秒数 (0 なら Ctrl-C まで)")
+	fs.IntVar(&durVal, "seconds", 10, "同上 (--duration の旧名)")
+	seconds := &durVal
+	outPath := fs.String("out", "-", "TS の出力ファイル (\" -\" は標準出力)")
 	rawPath := fs.String("raw-out", "", "単位切り分け前のバイト列の出力ファイル (任意)")
 	fs.Parse(args)
 
@@ -1412,8 +1464,15 @@ func cmdRecord(args []string) error {
 		freq = f
 	}
 	out := *outPath
-	if out == "" {
-		out = fmt.Sprintf("record_ch%d.ts", *ch)
+
+	if *seconds == 0 {
+		sig := make(chan os.Signal, 1)
+		signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+		defer signal.Stop(sig)
+		go func() {
+			<-sig
+			recordStop.Store(true)
+		}()
 	}
 
 	t, w, closeFn, err := openFresh(c)
@@ -1423,19 +1482,19 @@ func cmdRecord(args []string) error {
 	defer closeFn()
 	if t.Name() == "fz" {
 		if *freqKHz != 0 {
-			return fmt.Errorf("fz では --freq-khz は使えない (--ch で指定する)")
+			return fmt.Errorf("fz では --freq-khz は使えない (--channel で指定する)")
 		}
 		return recordFZ(t, w, *ch, *seconds, out, *rawPath)
 	}
 	if t.Name() == "xz" {
 		if *freqKHz != 0 {
-			return fmt.Errorf("xz では --freq-khz は使えない (--ch で指定する)")
+			return fmt.Errorf("xz では --freq-khz は使えない (--channel で指定する)")
 		}
 		return recordXZ(t, w, *ch, *seconds, out, *rawPath)
 	}
 	if t.Name() == "torne" {
 		if *freqKHz != 0 {
-			return fmt.Errorf("torne では --freq-khz は使えない (--ch で指定する)")
+			return fmt.Errorf("torne では --freq-khz は使えない (--channel で指定する)")
 		}
 		return recordTorne(t, w, *ch, *seconds, out, *rawPath)
 	}
@@ -1456,7 +1515,7 @@ func cmdRecord(args []string) error {
 	if err := mb86.FETune(w, freq); err != nil {
 		return fmt.Errorf("選局 (%d kHz): %w", freq, err)
 	}
-	fmt.Printf("選局した: %d kHz (ch%d)\n", freq, *ch)
+	fmt.Fprintf(os.Stderr, "選局した: %d kHz (ch%d)\n", freq, *ch)
 	locked := false
 	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
 		ok, err := mb86.FELocked(w)
@@ -1473,9 +1532,9 @@ func cmdRecord(args []string) error {
 		return fmt.Errorf("10 秒以内にロックしなかった (アンテナやチャンネルを確認)")
 	}
 	if cnr, err := mb86.FECNRaw(w); err == nil {
-		fmt.Printf("ロックした (C/N 生値 %d、小さいほど良い)\n", cnr)
+		fmt.Fprintf(os.Stderr, "ロックした (C/N 生値 %d、小さいほど良い)\n", cnr)
 	} else {
-		fmt.Println("ロックした")
+		fmt.Fprintln(os.Stderr, "ロックした")
 	}
 	// ロックから少し置いてから取り込みを始める
 	time.Sleep(500 * time.Millisecond)
@@ -1485,7 +1544,7 @@ func cmdRecord(args []string) error {
 		if err := mb86.Restore(t, w, orig); err != nil {
 			fmt.Fprintln(os.Stderr, "警告: 復元に失敗した。挿し直しが必要:", err)
 		} else {
-			fmt.Println("原状へ復元した")
+			fmt.Fprintln(os.Stderr, "原状へ復元した")
 		}
 		_ = mb86.WindowRestoreBase(w)
 	}
@@ -1502,7 +1561,7 @@ func cmdRecord(args []string) error {
 		cleanup()
 		return fmt.Errorf("フックの書き込み: %w", err)
 	}
-	fmt.Println("フックを差した")
+	fmt.Fprintln(os.Stderr, "フックを差した")
 
 	chunks, stopStream, err := w.StartBulkIn(0x81, 16, 8192, 128)
 	if err != nil {
@@ -1524,14 +1583,14 @@ func cmdRecord(args []string) error {
 		cleanup()
 		return fmt.Errorf("ライタ開始: %w", err)
 	}
-	fmt.Println("取り込みを開始した")
+	fmt.Fprintln(os.Stderr, "取り込みを開始した")
 
 	var ringPos uint32
 	var rptr uint32
 	seq := uint32(1)
 	pumpErrs := 0
-	deadline := time.Now().Add(time.Duration(*seconds) * time.Second)
-	for time.Now().Before(deadline) {
+	deadline := recordDeadline(*seconds)
+	for recordActive(deadline) {
 		wptr, err := mb86.CapWptr(w)
 		if err != nil {
 			pumpErrs++
@@ -1588,7 +1647,7 @@ func cmdRecord(args []string) error {
 	_ = mb86.CapStop(w)
 	stopStream()
 	<-done
-	fmt.Printf("bulk IN 0x81: %d バイト受けた\n", len(raw))
+	fmt.Fprintf(os.Stderr, "bulk IN 0x81: %d バイト受けた\n", len(raw))
 
 	if *rawPath != "" {
 		if err := os.WriteFile(*rawPath, raw, 0o644); err != nil {
@@ -1597,13 +1656,13 @@ func cmdRecord(args []string) error {
 	}
 	ts, st := rects.StripUnits(raw)
 	rects.CheckTS(ts, &st)
-	if err := os.WriteFile(out, ts, 0o644); err != nil {
+	if err := writeTSOut(out, ts); err != nil {
 		cleanup()
 		return fmt.Errorf("TS の書き出し: %w", err)
 	}
-	fmt.Printf("TS: %d 単位 → %d パケット (%d バイト)、読み飛ばし %d バイト、TEI %d、連続性の飛び %d、重複 %d\n",
+	fmt.Fprintf(os.Stderr, "TS: %d 単位 → %d パケット (%d バイト)、読み飛ばし %d バイト、TEI %d、連続性の飛び %d、重複 %d\n",
 		st.Units, st.Packets, len(ts), st.Skipped, st.TEI, st.Continuity, st.Duplicates)
-	fmt.Printf("書き出し: %s\n", out)
+	fmt.Fprintf(os.Stderr, "書き出し: %s\n", out)
 	cleanup()
 	return nil
 }
@@ -1640,7 +1699,7 @@ func recordTorne(t mb86.Target, w *mb86.Window, ch, seconds int, out, rawOut str
 	if err != nil {
 		return fmt.Errorf("状態読み: %w", err)
 	}
-	fmt.Printf("選局した: ch%d、ロック %v、C/N %.2f dB、強度 %.1f dBm\n",
+	fmt.Fprintf(os.Stderr, "選局した: ch%d、ロック %v、C/N %.2f dB、強度 %.1f dBm\n",
 		ch, locked, float64(st.CnrX100)/100, float64(st.StrengthDbmX1000)/1000)
 	if !locked {
 		return fmt.Errorf("ロックしなかった (アンテナやチャンネルを確認)")
@@ -1652,7 +1711,7 @@ func recordTorne(t mb86.Target, w *mb86.Window, ch, seconds int, out, rawOut str
 		if err := mb86.Restore(t, w, orig); err != nil {
 			fmt.Fprintln(os.Stderr, "警告: 復元に失敗した。挿し直しが必要:", err)
 		} else {
-			fmt.Println("原状へ復元した")
+			fmt.Fprintln(os.Stderr, "原状へ復元した")
 		}
 	}
 	if err := mb86.TorneCapStart(w); err != nil {
@@ -1666,7 +1725,7 @@ func recordTorne(t mb86.Target, w *mb86.Window, ch, seconds int, out, rawOut str
 		cleanup()
 		return fmt.Errorf("フックの書き込み: %w", err)
 	}
-	fmt.Println("フックを差した")
+	fmt.Fprintln(os.Stderr, "フックを差した")
 
 	chunks, stopStream, err := w.StartBulkIn(0x81, 16, 8192, 128)
 	if err != nil {
@@ -1687,14 +1746,14 @@ func recordTorne(t mb86.Target, w *mb86.Window, ch, seconds int, out, rawOut str
 		cleanup()
 		return fmt.Errorf("取り込み開始: %w", err)
 	}
-	fmt.Println("取り込みを開始した")
+	fmt.Fprintln(os.Stderr, "取り込みを開始した")
 
 	var ringPos uint32
 	var rptr uint32
 	seq := uint32(1)
 	pumpErrs := 0
-	deadline := time.Now().Add(time.Duration(seconds) * time.Second)
-	for time.Now().Before(deadline) {
+	deadline := recordDeadline(seconds)
+	for recordActive(deadline) {
 		wptr, err := mb86.TorneCapWptr(w)
 		if err != nil {
 			pumpErrs++
@@ -1751,7 +1810,7 @@ func recordTorne(t mb86.Target, w *mb86.Window, ch, seconds int, out, rawOut str
 	_ = mb86.TorneCapStop(w)
 	stopStream()
 	<-done
-	fmt.Printf("bulk IN 0x81: %d バイト受けた\n", len(rawBuf))
+	fmt.Fprintf(os.Stderr, "bulk IN 0x81: %d バイト受けた\n", len(rawBuf))
 	if rawOut != "" {
 		if err := os.WriteFile(rawOut, rawBuf, 0o644); err != nil {
 			fmt.Fprintln(os.Stderr, "警告: raw の書き出しに失敗:", err)
@@ -1759,13 +1818,13 @@ func recordTorne(t mb86.Target, w *mb86.Window, ch, seconds int, out, rawOut str
 	}
 	ts, tsStats := rects.StripUnits(rawBuf)
 	rects.CheckTS(ts, &tsStats)
-	if err := os.WriteFile(out, ts, 0o644); err != nil {
+	if err := writeTSOut(out, ts); err != nil {
 		cleanup()
 		return fmt.Errorf("TS の書き出し: %w", err)
 	}
-	fmt.Printf("TS: %d 単位 → %d パケット (%d バイト)、読み飛ばし %d バイト、TEI %d、連続性の飛び %d、重複 %d\n",
+	fmt.Fprintf(os.Stderr, "TS: %d 単位 → %d パケット (%d バイト)、読み飛ばし %d バイト、TEI %d、連続性の飛び %d、重複 %d\n",
 		tsStats.Units, tsStats.Packets, len(ts), tsStats.Skipped, tsStats.TEI, tsStats.Continuity, tsStats.Duplicates)
-	fmt.Printf("書き出し: %s\n", out)
+	fmt.Fprintf(os.Stderr, "書き出し: %s\n", out)
 	cleanup()
 	return nil
 }
