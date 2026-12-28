@@ -64,8 +64,6 @@ func main() {
 		err = cmdFZTune(os.Args[2:])
 	case "fzcaptest":
 		err = cmdFZCapTest(os.Args[2:])
-	case "fzrecord":
-		err = cmdFZRecord(os.Args[2:])
 	default:
 		fmt.Fprintf(os.Stderr, "不明なサブコマンド %q\n", os.Args[1])
 		usage()
@@ -886,31 +884,12 @@ func cmdFZCapTest(args []string) error {
 	return nil
 }
 
-// cmdFZRecord は FZ 系の実 TS 取得: SoC 初期化表の再生 →
-// フロントエンド初期化と選局 → 取り込み設定 → body 導入 →
-// bulk 受信を始めてからライタ開始 → 書き込み位置を見ながら
-// PUMP を繰り返し、192 バイト単位から TS を取り出す。
-func cmdFZRecord(args []string) error {
-	fs := flag.NewFlagSet("fzrecord", flag.ExitOnError)
-	c := addCommon(fs)
-	ch := fs.Int("ch", 27, "UHF 物理チャンネル")
-	seconds := fs.Int("seconds", 5, "受信する秒数")
-	outPath := fs.String("out", "", "TS の出力ファイル (既定 fzrecord_ch<ch>.ts)")
-	rawPath := fs.String("raw-out", "", "単位切り分け前のバイト列の出力ファイル (任意)")
-	fs.Parse(args)
-
-	out := *outPath
-	if out == "" {
-		out = fmt.Sprintf("fzrecord_ch%d.ts", *ch)
-	}
-	t, w, closeFn, err := openFresh(c)
-	if err != nil {
-		return err
-	}
-	defer closeFn()
-	if t.Name() != "fz" {
-		return fmt.Errorf("fzrecord は fz ターゲット専用")
-	}
+// recordFZ は FZ 系の実 TS 取得 (record の fz 振り分け先):
+// SoC 初期化表の再生 → フロントエンド初期化と選局 → 取り込み
+// 設定 → body 導入 → bulk 受信を始めてからライタ開始 →
+// 書き込み位置を見ながら PUMP を繰り返し、192 バイト単位から
+// TS を取り出す。機器は開いた状態で呼ばれる。
+func recordFZ(t mb86.Target, w *mb86.Window, ch, seconds int, out, rawOut string) error {
 	orig, err := mb86.SaveOriginals(t, w)
 	if err != nil {
 		return err
@@ -921,11 +900,11 @@ func cmdFZRecord(args []string) error {
 	if _, err := mb86.FZTunerInit(w); err != nil {
 		return fmt.Errorf("フロントエンド初期化: %w", err)
 	}
-	locked, raw, err := mb86.FZTune(w, *ch)
+	locked, raw, err := mb86.FZTune(w, ch)
 	if err != nil {
 		return fmt.Errorf("選局: %w", err)
 	}
-	fmt.Printf("選局した: ch%d、ロック %v、信号強度の生値 %d\n", *ch, locked, raw)
+	fmt.Printf("選局した: ch%d、ロック %v、信号強度の生値 %d\n", ch, locked, raw)
 	if !locked {
 		return fmt.Errorf("ロックしなかった (アンテナやチャンネルを確認)")
 	}
@@ -977,7 +956,7 @@ func cmdFZRecord(args []string) error {
 	var rptr uint32
 	seq := uint32(1)
 	pumpErrs := 0
-	deadline := time.Now().Add(time.Duration(*seconds) * time.Second)
+	deadline := time.Now().Add(time.Duration(seconds) * time.Second)
 	for time.Now().Before(deadline) {
 		wptr, err := mb86.FZCapWptr(w)
 		if err != nil {
@@ -1036,8 +1015,8 @@ func cmdFZRecord(args []string) error {
 	stopStream()
 	<-done
 	fmt.Printf("bulk IN 0x81: %d バイト受けた\n", len(rawBuf))
-	if *rawPath != "" {
-		if err := os.WriteFile(*rawPath, rawBuf, 0o644); err != nil {
+	if rawOut != "" {
+		if err := os.WriteFile(rawOut, rawBuf, 0o644); err != nil {
 			fmt.Fprintln(os.Stderr, "警告: raw の書き出しに失敗:", err)
 		}
 	}
@@ -1170,8 +1149,14 @@ func cmdRecord(args []string) error {
 		return err
 	}
 	defer closeFn()
+	if t.Name() == "fz" {
+		if *freqKHz != 0 {
+			return fmt.Errorf("fz では --freq-khz は使えない (--ch で指定する)")
+		}
+		return recordFZ(t, w, *ch, *seconds, out, *rawPath)
+	}
 	if t.Name() != "dt295" {
-		return fmt.Errorf("record は dt295 ターゲット専用")
+		return fmt.Errorf("record は fz / dt295 ターゲット専用")
 	}
 	orig, err := mb86.SaveOriginals(t, w)
 	if err != nil {
