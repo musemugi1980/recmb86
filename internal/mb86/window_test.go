@@ -64,6 +64,23 @@ func TestWindowWriteWords(t *testing.T) {
 	}
 }
 
+// 窓アドレスから CPU アドレスへの変換 (boot0 の変換規則) を確認する。
+func TestCPUAddrForWindow(t *testing.T) {
+	cases := []struct{ in, want uint32 }{
+		{0x80000, 0xF00000},  // 変換範囲の先頭 (チップ窓)
+		{AddrState, 0xF02008}, // STATE
+		{0x9FFFF, 0xF1FFFF},  // 変換範囲の末尾 (& 0x3FFFF = 0x1FFFF)
+		{0xA0000, 0xA0000},   // 範囲外はそのまま
+		{AddrCtrlBlock, AddrCtrlBlock},
+		{AddrHook, AddrHook},
+	}
+	for _, c := range cases {
+		if got := CPUAddrForWindow(c.in); got != c.want {
+			t.Fatalf("CPUAddrForWindow(0x%x) = 0x%x, want 0x%x", c.in, got, c.want)
+		}
+	}
+}
+
 // probe がフェイク FZ 機器で fresh 判定になることを確認する。
 func TestRunProbeFakeFZ(t *testing.T) {
 	tg := fzTarget()

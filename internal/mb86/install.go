@@ -18,7 +18,8 @@ const (
 
 	// OpPing は生存確認の操作番号。
 	OpPing = 1
-	// OpPeek はアドレスの 1 語を読む操作番号。
+	// OpPeek は CPU アドレスの 1 語を読む操作番号 (窓アドレスでは
+	// ない。窓アドレスは CPUAddrForWindow で変換してから渡す)。
 	OpPeek = 2
 	// OpMemTest はリング先頭の SDRAM 書き読み確認 (DT295 のみ)。
 	OpMemTest = 3

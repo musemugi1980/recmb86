@@ -332,16 +332,30 @@ func cmdHooktest(args []string) error {
 				return fmt.Errorf("MEMTEST の状態が OK でない")
 			}
 		} else {
-			// PEEK で STATE を読む
-			resp, err = t.Exchange(w, mb86.BuildPacket(t, 2, mb86.OpPeek, t.StateAddr(), 0))
+			// PEEK で STATE を読む。body は CPU アドレスを直接参照する
+			// ので、窓アドレスを boot0 の変換規則で CPU アドレスへ
+			// 直してから渡す (STATE の窓 0x82008 → CPU 0xF02008)。
+			// 照合のため、窓経由で読んだ STATE (16 ビット) が PEEK で
+			// 読んだ語の上位 16 ビットと一致することも確認する。
+			state16, err := w.ReadU16BE(t.StateAddr())
+			if err != nil {
+				restore()
+				return fmt.Errorf("PEEK 前の STATE 読みに失敗: %w", err)
+			}
+			resp, err = t.Exchange(w, mb86.BuildPacket(t, 2, mb86.OpPeek, mb86.CPUAddrForWindow(t.StateAddr()), 0))
 			if err != nil {
 				restore()
 				return fmt.Errorf("PEEK の交換に失敗: %w", err)
 			}
-			fmt.Printf("PEEK 応答: 状態 %d、STATE の語 0x%08x\n", mb86.PacketWord(resp, 8), mb86.PacketWord(resp, 24))
+			fmt.Printf("PEEK 応答: 状態 %d、STATE の語 0x%08x (窓読み STATE 0x%04x)\n",
+				mb86.PacketWord(resp, 8), mb86.PacketWord(resp, 24), state16)
 			if mb86.PacketWord(resp, 8) != mb86.StatusOK {
 				restore()
 				return fmt.Errorf("PEEK の状態が OK でない")
+			}
+			if uint32(state16) != mb86.PacketWord(resp, 24)>>16 {
+				restore()
+				return fmt.Errorf("PEEK で読んだ語の上位が STATE と違う (アドレス変換の疑い)")
 			}
 		}
 	}
@@ -390,9 +404,9 @@ func cmdCard(args []string) error {
 }
 
 // cmdPump は TS 経路の確認 (DT295 系のみ): MEMTEST で SDRAM の
-// 到達性を見て、PUMP でリングから bulk IN の FIFO へ送り、
-// bulk を読み捨ててバイト数を数える。フロントエンド未設定では
-// リングの中身は未初期化の SDRAM で、TS としては扱わない。
+// 到達性を見て、bulk IN の受信を先に始めてから PUMP でリングから
+// bulk IN の FIFO へ送り、届いたバイト数を数える。フロントエンド
+// 未設定ではリングの中身は未初期化の SDRAM で、TS としては扱わない。
 func cmdPump(args []string) error {
 	fs := flag.NewFlagSet("pump", flag.ExitOnError)
 	c := addCommon(fs)
@@ -437,32 +451,56 @@ func cmdPump(args []string) error {
 		return fmt.Errorf("MEMTEST が失敗 (SDRAM へ届いていない可能性)")
 	}
 
-	// PUMP の引数: +12 パケット数、+16 FIFO 待ち上限、+20 リング位置
+	// bulk IN (0x81) の受信は PUMP より先に始める。機器側の EP1 は
+	// 2 単位ぶんしか溜められず、ホストが受けていないと送信可ビット
+	// が戻らずに PUMP が待ち上限で止まる (実機で確認済み)。
+	// px4_drv の Linux 版も、bulk の URB を常時投げてからポンプの
+	// スレッドを回す順序になっている。URB は 512 バイト単位:
+	// 大きな 1 回読みでは、512 の倍数のデータは短パケットが来ず
+	// URB が完了しない。
 	const packets = 4
+	chunks, stopStream, err := w.StartBulkIn(0x81, 8, 512, 16)
+	if err != nil {
+		if !c.fake {
+			restore()
+			return fmt.Errorf("bulk 受信の開始: %w", err)
+		}
+		fmt.Printf("bulk 受信は使えない (フェイク): %v\n", err)
+	}
+
+	// PUMP の引数: +12 パケット数、+16 FIFO 待ち上限、+20 リング位置
 	pkt := mb86.BuildPacket(t, 2, mb86.OpPump, packets, 0x200000)
 	binary.BigEndian.PutUint32(pkt[20:], 0x8138EC00) // リング先頭
 	resp, err = t.Exchange(w, pkt)
 	if err != nil {
+		if stopStream != nil {
+			stopStream()
+		}
 		restore()
 		return fmt.Errorf("PUMP の交換: %w", err)
 	}
 	fmt.Printf("PUMP: 状態 %d、送出 %d 単位、次の読み出し位置 0x%08x\n",
 		mb86.PacketWord(resp, 8), mb86.PacketWord(resp, 12), mb86.PacketWord(resp, 16))
 
-	// bulk IN (0x81) を読み捨てて、届いたバイト数を数える
+	// 先に投げておいた受信から、届いたバイト数を数える
 	total := 0
-	for i := 0; i < 8; i++ {
-		data, err := w.BulkIn(0x81, 16384, 300)
-		if err != nil {
-			if total == 0 {
-				fmt.Printf("bulk 読み: %v\n", err)
+	if chunks != nil {
+		deadline := time.After(3 * time.Second)
+		for total < packets*512 {
+			select {
+			case chunk, ok := <-chunks:
+				if !ok {
+					fmt.Println("bulk 受信が終わった")
+					goto counted
+				}
+				total += len(chunk)
+			case <-deadline:
+				fmt.Println("bulk 受信: 3 秒で打ち切り")
+				goto counted
 			}
-			break
 		}
-		total += len(data)
-		if len(data) == 0 {
-			break
-		}
+	counted:
+		stopStream()
 	}
 	fmt.Printf("bulk IN 0x81: %d バイト読んだ (期待 %d バイト = %d 単位ぶん)\n", total, packets*512, packets)
 	restore()

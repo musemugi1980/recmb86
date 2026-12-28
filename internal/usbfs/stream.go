@@ -54,6 +54,17 @@ type Stream struct {
 	LastError error
 }
 
+// StartBulkStream は StartStream の薄いラッパで、届いたデータの
+// チャネルと停止関数だけを返す (呼び出し側が Stream の型を
+// 知らなくて済むように)。
+func (d *Device) StartBulkStream(endpoint uint8, count, size, queue int) (<-chan []byte, func(), error) {
+	s, err := d.StartStream(endpoint, count, size, queue)
+	if err != nil {
+		return nil, nil, err
+	}
+	return s.Chunks, s.Stop, nil
+}
+
 // StartStream は endpoint に count 個のバルクの URB（1 個 size バイト）を投げて受け始める。
 // queue は Chunks に溜められる数。
 func (d *Device) StartStream(endpoint uint8, count, size, queue int) (*Stream, error) {

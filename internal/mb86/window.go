@@ -35,6 +35,20 @@ const (
 	timeoutMS = 2000
 )
 
+// CPUAddrForWindow は窓アドレスを CPU アドレスへ変換する。
+// boot0 は 0x80000 ≤ addr < 0xA0000 の窓アドレスを
+// (addr&0x3FFFF)+0xF00000 へ変換してから参照する。それ以外の
+// アドレスは CPU アドレスとしてそのまま使われる。
+// 機材内プログラム (body) が直接参照するアドレスは、窓ではなく
+// こちらの変換後の CPU アドレスで渡すこと (例: STATE の窓
+// 0x82008 は CPU 0xF02008)。
+func CPUAddrForWindow(addr uint32) uint32 {
+	if addr >= 0x80000 && addr < 0xA0000 {
+		return (addr & 0x3FFFF) + 0xF00000
+	}
+	return addr
+}
+
 // Window は 1 台の機器への窓アクセス。
 type Window struct {
 	t Transport
@@ -150,6 +164,24 @@ func (w *Window) BulkIn(endpoint uint8, length int, timeoutMS uint32) ([]byte, e
 		return nil, fmt.Errorf("この転送先は bulk 読みに未対応")
 	}
 	return br.BulkRead(endpoint, length, timeoutMS)
+}
+
+// bulkStreamer は非同期の bulk IN 受信を始められる転送先。
+// 戻り値は届いたデータのチャネルと停止関数。
+type bulkStreamer interface {
+	StartBulkStream(endpoint uint8, count, size, queue int) (<-chan []byte, func(), error)
+}
+
+// StartBulkIn は endpoint の bulk IN 受信を非同期に始める。
+// 機器が送り始める前に URB を投げておくためのもので、ポンプの
+// ように「送らせてから読む」順序では機器側のバッファが満ちて
+// 止まる経路で使う。転送先が対応していなければエラーにする。
+func (w *Window) StartBulkIn(endpoint uint8, count, size, queue int) (<-chan []byte, func(), error) {
+	bs, ok := w.t.(bulkStreamer)
+	if !ok {
+		return nil, nil, fmt.Errorf("この転送先は bulk ストリームに未対応")
+	}
+	return bs.StartBulkStream(endpoint, count, size, queue)
 }
 
 // ControlOut は wValue / wIndex を直接指定する OUT 転送。
