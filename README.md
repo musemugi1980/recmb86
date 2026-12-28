@@ -14,6 +14,7 @@
 |---|---|---|---|---|---|
 | `fz` | GV-MVP/FZ (04bb:0533) / FZ/WH (04bb:0539) / FZ-LO (04bb:053e) / GV-DTX051 (04bb:053d) | MB86H57A / MB8AC018 | 0xE9A74 (44B、先行コピー差し替え) | 0xEB000 (GV-DTX051 で書き込み・実行を確認) | 制御ブロック 0xC4614 自身 |
 | `dt295` | PIX-DT295 Rev.01 (103b) / Rev.02 (105c)、PIX-DT195 (103a) | MB86M01 系 / MB8AC031 | 0xEA6FC (8B) | 0xE1000 (実績あり) | 0xC4620、マーカ 0x7D + 'DNT1' |
+| `xz` | GV-MVP/XZ / XZ2 / XZ3 (04bb:0530) | MB86H58A / MB8AC018 | 0xE9F48 (8B) | 0xE1000 (郵便受け 0xE1180、起動 0xE11FC) | 本体の領域内 (郵便受け方式)。書き込みは 1 回 4 バイトまで |
 
 機種を増やすときは:
 
@@ -145,6 +146,33 @@ sh tools/build_body.sh 0xEB000
   取り込み → body の PUMP) で ch27 をロックし、record で
   10 秒ぶん取得。114,730 パケット、TEI 0・連続性の飛び 0・
   重複 0
+- 2026-12-28 GV-MVP/FZ-LO (04bb:053e): probe (全照合一致) /
+  hooktest / record (ch27 をロック、5 秒 57,343 パケット、
+  TEI 0・連続性の飛び 0・重複 0) すべて通過
+- 2026-12-28 PIX-DT195: record も通過 (ch27 をロック、
+  5 秒 99,413 パケット、TEI 0・連続性の飛び 0・重複 0)
+- 2026-12-28 GV-MVP/FZ (04bb:0533): probe (全照合一致) /
+  hooktest (PING・PEEK) / card + APDU (90 32・90 30 とも
+  SW 9000) / record (ch27 をロック、5 秒 57,386 パケット、
+  TEI 0・連続性の飛び 0・重複 0) すべて通過
+- 2026-12-28 PIX-DT295 Rev.01 (06b8:103b): probe /
+  hooktest / pump / card + APDU (90 32・90 30 とも SW 9000) /
+  record (ch27 をロック、5 秒 99,626 パケット、TEI 0・
+  連続性の飛び 0・重複 0) すべて通過
+- 2026-12-28 GV-MVP/FZ/WH (04bb:0539): probe (全照合一致) /
+  hooktest / card + APDU (90 32・90 30 とも SW 9000) /
+  record (ch27 をロック、5 秒 57,386 パケット、TEI 0・
+  連続性の飛び 0・重複 0) すべて通過
+
+これで対象の全機種 (fz: 0533 / 0539 / 053e / 053d、
+dt295: DT195 / DT295 Rev.01 / Rev.02) で probe から
+record までの確認がそろった。
+- 2026-12-28 GV-MVP/XZ2 (04bb:0530): probe (署名・窓即値・
+  フック原状すべて一致) / hooktest (郵便受け方式の PING・
+  PEEK) / card + APDU (90 32・90 30 とも SW 9000) /
+  record (ch27 をロック、C/N の生値 4316、5 秒 57,343
+  パケット、TEI 0・連続性の飛び 0・重複 0) すべて通過。
+  XZ と XZ3 の実機は未確認 (USB ID と boot0 の署名は共通)
 
 ## ライセンス
 

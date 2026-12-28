@@ -4,6 +4,7 @@
 package mb86
 
 import (
+	"encoding/binary"
 	"bytes"
 	"testing"
 
@@ -185,5 +186,114 @@ func TestExchangeFakeDT295(t *testing.T) {
 	}
 	if !bytes.Equal(resp, pkt) {
 		t.Fatal("フェイク機器では応答は要求のエコーのはず")
+	}
+}
+
+// XZ: フック導入が前半→後半の順で、復元が後半→前半の順に
+// なること。郵便受けの初期化 (3 語) がフックより先に書かれる。
+func TestInstallHookOrderAndRestoreXZ(t *testing.T) {
+	tg := NewXZTarget()
+	m := FakeDevice(tg)
+	w := NewWindow(m)
+
+	orig, err := SaveOriginals(tg, w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(orig.Body) != XZBodySave {
+		t.Fatalf("保存長は %d のはず (got %d)", XZBodySave, len(orig.Body))
+	}
+	m.Reset()
+	if err := tg.InstallHook(w); err != nil {
+		t.Fatal(err)
+	}
+	calls := outCalls(m)
+	// 郵便受け 3 語 + フック 2 回
+	if len(calls) != 5 {
+		t.Fatalf("OUT は 5 回のはず (got %d)", len(calls))
+	}
+	for i, want := range []uint32{AddrXZMailbox, AddrXZMailbox + 0x10, AddrXZMailbox + 0x14, AddrXZHook, AddrXZHook + 4} {
+		if a := callAddr(calls[i]); a != want {
+			t.Fatalf("書き込み %d の宛先 = 0x%x (0x%x のはず)", i, a, want)
+		}
+	}
+	got, err := w.Read(AddrXZHook, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, xzStub) {
+		t.Fatal("フックの内容がスタブと違う")
+	}
+	m.Reset()
+	if err := tg.RestoreHook(w, orig.Hook); err != nil {
+		t.Fatal(err)
+	}
+	calls = outCalls(m)
+	if len(calls) != 2 || callAddr(calls[0]) != AddrXZHook+4 || callAddr(calls[1]) != AddrXZHook {
+		t.Fatal("復元は後半→前半の順のはず")
+	}
+	got, err = w.Read(AddrXZHook, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, xzOrigHook) {
+		t.Fatal("復元後のフックが原状と違う")
+	}
+}
+
+// XZ: フェイク機器で probe が起動直後と判定すること。
+func TestProbeFreshXZ(t *testing.T) {
+	tg := NewXZTarget()
+	w := NewWindow(FakeDevice(tg))
+	p, err := RunProbe(tg, w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !p.Fresh() {
+		t.Fatalf("起動直後と判定されない: chip=%q state=%d results=%+v", p.Chip, p.State, p.Results)
+	}
+}
+
+// XZ: 本体が郵便受け (配置 +0x180) の手前に収まること。
+func TestXZBodyFitsMailbox(t *testing.T) {
+	if len(xzBody) >= 0x180 {
+		t.Fatalf("xz body は 0x180 バイト未満のはず (got %d)", len(xzBody))
+	}
+}
+
+// XZ: Exchange が郵便受け方式へ翻訳され、フェイクの本体代行で
+// PING / PEEK / PUMP が通ること。
+func TestExchangeFakeXZ(t *testing.T) {
+	tg := NewXZTarget()
+	w := NewWindow(FakeDevice(tg))
+	if err := InstallBody(tg, w); err != nil {
+		t.Fatal(err)
+	}
+	if err := tg.InstallHook(w); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := tg.Exchange(w, BuildPacket(tg, 1, OpPing, 0, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if PacketWord(resp, 8) != StatusOK || PacketWord(resp, 12) != 1 || PacketWord(resp, 20) != 1 {
+		t.Fatalf("PING 応答が違う: %+v", resp)
+	}
+	resp, err = tg.Exchange(w, BuildPacket(tg, 2, OpPeek, CPUAddrForWindow(AddrChipWindow), 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if PacketWord(resp, 8) != StatusOK || PacketWord(resp, 24) != 0x4D423841 { // 'MB8A'
+		t.Fatalf("PEEK 応答が違う: 状態 %d、語 0x%08x", PacketWord(resp, 8), PacketWord(resp, 24))
+	}
+	pkt := BuildPacket(tg, 3, OpPump, 16, 0x200000)
+	binary.BigEndian.PutUint32(pkt[20:], XZRingBase)
+	resp, err = tg.Exchange(w, pkt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if PacketWord(resp, 8) != StatusOK || PacketWord(resp, 12) != 16 || PacketWord(resp, 16) != XZRingBase+16*512 {
+		t.Fatalf("PUMP 応答が違う: 状態 %d、送出 %d、次 0x%08x",
+			PacketWord(resp, 8), PacketWord(resp, 12), PacketWord(resp, 16))
 	}
 }

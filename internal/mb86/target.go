@@ -73,6 +73,7 @@ func init() {
 	Targets = []Target{
 		NewFZTarget(FZDefaultBodyAddr),
 		NewDT295Target(),
+		NewXZTarget(),
 	}
 }
 

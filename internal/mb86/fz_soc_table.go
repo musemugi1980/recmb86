@@ -20,7 +20,8 @@ import "time"
 // 0xFD8010 / 0xFD8014 はこの読み→計算→語書きで触ること
 // (boot0 のマスク付き書き込みでは機器が応答しなくなる)。
 
-type fzSocRecord struct {
+// socRecord は SoC 初期化表の 1 記録 (MB8AC018 系で共通の形式)。
+type socRecord struct {
 	addr  uint32
 	value uint32
 	mask  uint32
@@ -28,7 +29,7 @@ type fzSocRecord struct {
 	typ   int
 }
 
-var fzSocRecords = []fzSocRecord{
+var fzSocRecords = []socRecord{
 	{0xF10114, 0x00008008, 0x00000000, 0, 1},
 	{0xF10118, 0x0000FFFF, 0x00000000, 0, 1},
 	{0xF1011C, 0x00000006, 0x00000000, 0, 1},
@@ -57,9 +58,14 @@ var fzSocRecords = []fzSocRecord{
 	{0xFD8FE4, 0x00000040, 0x00000000, 0, 3},
 }
 
-// FZSoCReplay は初期化表を順に再生する。
+// FZSoCReplay は FZ の初期化表を順に再生する。
 func FZSoCReplay(w *Window) error {
-	for _, r := range fzSocRecords {
+	return replaySoCRecords(w, fzSocRecords)
+}
+
+// replaySoCRecords は SoC 初期化表を順に再生する (MB8AC018 系共通)。
+func replaySoCRecords(w *Window, records []socRecord) error {
+	for _, r := range records {
 		old, err := w.ReadU32BE(r.addr)
 		if err != nil {
 			return err

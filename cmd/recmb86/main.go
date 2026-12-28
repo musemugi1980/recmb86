@@ -1033,6 +1033,171 @@ func recordFZ(t mb86.Target, w *mb86.Window, ch, seconds int, out, rawOut string
 	return nil
 }
 
+// recordXZ は XZ 系の実 TS 取得 (record の xz 振り分け先):
+// SoC 初期化表 (9 件) の再生 → 前面の初期化と選局 → 取り込み
+// 設定 → body 導入 (郵便受け方式) → bulk 受信を始めてから
+// ライタ開始 → 書き込み位置を見ながら PUMP を繰り返す。
+// 取り込みブロックとリングは FZ と同じ (MB8AC018 共通) ため、
+// FZCap 系の関数をそのまま使う。機器は開いた状態で呼ばれる。
+func recordXZ(t mb86.Target, w *mb86.Window, ch, seconds int, out, rawOut string) error {
+	orig, err := mb86.SaveOriginals(t, w)
+	if err != nil {
+		return err
+	}
+	if err := mb86.XZSoCReplay(w); err != nil {
+		return fmt.Errorf("SoC 初期化表の再生: %w", err)
+	}
+	if err := mb86.XZFEInit(w); err != nil {
+		return fmt.Errorf("フロントエンド初期化: %w", err)
+	}
+	if err := mb86.XZTune(w, ch); err != nil {
+		return fmt.Errorf("選局: %w", err)
+	}
+	locked := false
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
+		ok, err := mb86.XZFELocked(w)
+		if err != nil {
+			return fmt.Errorf("ロック判定: %w", err)
+		}
+		if ok {
+			locked = true
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if !locked {
+		return fmt.Errorf("10 秒以内にロックしなかった (アンテナやチャンネルを確認)")
+	}
+	if cnr, err := mb86.XZFECNRaw(w); err == nil {
+		fmt.Printf("選局した: ch%d、ロックした (C/N の生値 %d)\n", ch, cnr)
+	} else {
+		fmt.Printf("選局した: ch%d、ロックした\n", ch)
+	}
+	time.Sleep(500 * time.Millisecond)
+
+	cleanup := func() {
+		_ = mb86.FZCapStop(w)
+		if err := mb86.Restore(t, w, orig); err != nil {
+			fmt.Fprintln(os.Stderr, "警告: 復元に失敗した。挿し直しが必要:", err)
+		} else {
+			fmt.Println("原状へ復元した")
+		}
+	}
+	if err := mb86.FZCapStart(w); err != nil {
+		return fmt.Errorf("取り込み設定: %w", err)
+	}
+	if err := mb86.InstallBody(t, w); err != nil {
+		cleanup()
+		return fmt.Errorf("body の書き込み: %w", err)
+	}
+	if err := t.InstallHook(w); err != nil {
+		cleanup()
+		return fmt.Errorf("フックの書き込み: %w", err)
+	}
+	fmt.Println("フックを差した")
+
+	chunks, stopStream, err := w.StartBulkIn(0x81, 16, 8192, 128)
+	if err != nil {
+		cleanup()
+		return fmt.Errorf("bulk 受信の開始: %w", err)
+	}
+	var rawBuf []byte
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for chunk := range chunks {
+			rawBuf = append(rawBuf, chunk...)
+		}
+	}()
+	if err := mb86.FZCapRun(w); err != nil {
+		stopStream()
+		<-done
+		cleanup()
+		return fmt.Errorf("取り込み開始: %w", err)
+	}
+	fmt.Println("取り込みを開始した")
+
+	var ringPos uint32
+	var rptr uint32
+	seq := uint32(1)
+	pumpErrs := 0
+	deadline := time.Now().Add(time.Duration(seconds) * time.Second)
+	for time.Now().Before(deadline) {
+		wptr, err := mb86.FZCapWptr(w)
+		if err != nil {
+			pumpErrs++
+			if pumpErrs >= 5 {
+				stopStream()
+				<-done
+				cleanup()
+				return fmt.Errorf("書き込み位置の読み: %w", err)
+			}
+			time.Sleep(5 * time.Millisecond)
+			continue
+		}
+		avail := (wptr + mb86.RingSize - ringPos) % mb86.RingSize
+		packets := avail / 512 / 16 * 16
+		if packets == 0 {
+			time.Sleep(1 * time.Millisecond)
+			continue
+		}
+		if packets > 128 {
+			packets = 128
+		}
+		seq++
+		pkt := mb86.BuildPacket(t, seq, mb86.OpPump, packets, 0x200000)
+		binary.BigEndian.PutUint32(pkt[20:], 0x8138EC00+ringPos)
+		resp, err := t.Exchange(w, pkt)
+		if err != nil {
+			pumpErrs++
+			if pumpErrs >= 5 {
+				stopStream()
+				<-done
+				cleanup()
+				return fmt.Errorf("PUMP の交換: %w", err)
+			}
+			continue
+		}
+		if st := mb86.PacketWord(resp, 8); st != mb86.StatusOK || mb86.PacketWord(resp, 12) != packets {
+			pumpErrs++
+			if pumpErrs >= 5 {
+				stopStream()
+				<-done
+				cleanup()
+				return fmt.Errorf("PUMP が失敗 (状態 %d、送出 %d / %d)", st, mb86.PacketWord(resp, 12), packets)
+			}
+			continue
+		}
+		pumpErrs = 0
+		ringPos = (ringPos + packets*512) % mb86.RingSize
+		if floor := ringPos / mb86.RingUnit * mb86.RingUnit; floor != rptr {
+			if err := mb86.FZCapSetRptr(w, floor); err == nil {
+				rptr = floor
+			}
+		}
+	}
+	_ = mb86.FZCapStop(w)
+	stopStream()
+	<-done
+	fmt.Printf("bulk IN 0x81: %d バイト受けた\n", len(rawBuf))
+	if rawOut != "" {
+		if err := os.WriteFile(rawOut, rawBuf, 0o644); err != nil {
+			fmt.Fprintln(os.Stderr, "警告: raw の書き出しに失敗:", err)
+		}
+	}
+	ts, st := mb86.StripUnits(rawBuf)
+	mb86.CheckTS(ts, &st)
+	if err := os.WriteFile(out, ts, 0o644); err != nil {
+		cleanup()
+		return fmt.Errorf("TS の書き出し: %w", err)
+	}
+	fmt.Printf("TS: %d 単位 → %d パケット (%d バイト)、読み飛ばし %d バイト、TEI %d、連続性の飛び %d、重複 %d\n",
+		st.Units, st.Packets, len(ts), st.Skipped, st.TEI, st.Continuity, st.Duplicates)
+	fmt.Printf("書き出し: %s\n", out)
+	cleanup()
+	return nil
+}
+
 // cmdFZScan は FZ の SoC 初期化 (クロックゲート + I2C 準備) の
 // あと、I2C バスを走査して ACK のあるアドレスを探す調査コマンド。
 // あわせて取り込みブロックの書き込み保持も確かめる。
@@ -1154,6 +1319,12 @@ func cmdRecord(args []string) error {
 			return fmt.Errorf("fz では --freq-khz は使えない (--ch で指定する)")
 		}
 		return recordFZ(t, w, *ch, *seconds, out, *rawPath)
+	}
+	if t.Name() == "xz" {
+		if *freqKHz != 0 {
+			return fmt.Errorf("xz では --freq-khz は使えない (--ch で指定する)")
+		}
+		return recordXZ(t, w, *ch, *seconds, out, *rawPath)
 	}
 	if t.Name() != "dt295" {
 		return fmt.Errorf("record は fz / dt295 ターゲット専用")

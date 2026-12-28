@@ -44,6 +44,9 @@ build internal/mb86/body/fz_stub.s 0xE9A74 fz_stub "BODY=$FZBASE"
 build internal/mb86/body/dt295_body.s 0xE1000 dt295_body
 build internal/mb86/body/dt295_stub.s 0xEA6FC dt295_stub
 
+# XZ: body (配置 0xE1000 固定、郵便受け 0xE1180 の手前まで)
+build internal/mb86/body/xz_body.s 0xE1000 xz_body
+
 # DT295 スタブが px4_drv の program_hook と一致することを確認する
 python3 -c 'import sys; sys.stdout.buffer.write(bytes([0x9f,0x8c,0x00,0x0e,0x10,0x00,0x97,0x0c]))' > "$WORK/dt295_stub_want.bin"
 if ! cmp -s "$WORK/dt295_stub.bin" "$WORK/dt295_stub_want.bin"; then
@@ -54,5 +57,6 @@ fi
 python3 tools/gen_body.py \
     "$WORK/fz_body.bin" "$WORK/fz_stub.bin" "$FZBASE" \
     "$WORK/dt295_body.bin" "$WORK/dt295_stub.bin" \
+    "$WORK/xz_body.bin" \
     > internal/mb86/body_gen.go
-echo "fz body $(wc -c < "$WORK/fz_body.bin") バイト (配置 $FZBASE)、dt295 body $(wc -c < "$WORK/dt295_body.bin") バイト (配置 0xE1000) で生成した"
+echo "fz body $(wc -c < "$WORK/fz_body.bin") バイト (配置 $FZBASE)、dt295 body $(wc -c < "$WORK/dt295_body.bin") バイト、xz body $(wc -c < "$WORK/xz_body.bin") バイト (配置 0xE1000) で生成した"
