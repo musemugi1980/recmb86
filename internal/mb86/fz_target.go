@@ -27,6 +27,7 @@ func (t *FZTarget) USBIDs() []usbdev.ID {
 		{Vendor: 0x04bb, Product: 0x0539}, // GV-MVP/FZ/WH
 		{Vendor: 0x04bb, Product: 0x053e}, // GV-MVP/FZ-LO
 		{Vendor: 0x04bb, Product: 0x053d}, // GV-DTX051
+		{Vendor: 0x04bb, Product: 0x053a}, // GV-M2TV (boot0 が FZ と同一バイト列であることを実機ダンプで確認 2026-12-29)
 	}
 }
 

@@ -12,7 +12,7 @@
 
 | ターゲット | 機種 | SoC / 窓 | フック | body 配置 | staging |
 |---|---|---|---|---|---|
-| `fz` | GV-MVP/FZ (04bb:0533) / FZ/WH (04bb:0539) / FZ-LO (04bb:053e) / GV-DTX051 (04bb:053d) | MB86H57A / MB8AC018 | 0xE9A74 (44B、先行コピー差し替え) | 0xEB000 (GV-DTX051 で書き込み・実行を確認) | 制御ブロック 0xC4614 自身 |
+| `fz` | GV-MVP/FZ (04bb:0533) / FZ/WH (04bb:0539) / FZ-LO (04bb:053e) / GV-DTX051 (04bb:053d) / GV-M2TV (04bb:053a) | MB86H57A / MB8AC018 (M2TV は H57/H58、boot0 は FZ と同一バイト列) | 0xE9A74 (44B、先行コピー差し替え) | 0xEB000 (GV-DTX051 で書き込み・実行を確認) | 制御ブロック 0xC4614 自身 |
 | `dt295` | PIX-DT295 Rev.01 (103b) / Rev.02 (105c)、PIX-DT195 (103a) | MB86M01 系 / MB8AC031 | 0xEA6FC (8B) | 0xE1000 (実績あり) | 0xC4620、マーカ 0x7D + 'DNT1' |
 | `xz` | GV-MVP/XZ / XZ2 / XZ3 (04bb:0530) | MB86H58A / MB8AC018 | 0xE9F48 (8B) | 0xE1000 (郵便受け 0xE1180、起動 0xE11FC) | 本体の領域内 (郵便受け方式)。書き込みは 1 回 4 バイトまで |
 | `torne` | torne CECH-ZD1 (054c:04b2) | MB86H47A / MB8AC018 | 0xE9E08 (8B) | 0xE1000 (郵便受け 0xE1180、起動 0xE11FC) | 本体の領域内 (郵便受け方式)。復調器は DiB8096 (I2C 直接駆動) |
@@ -199,6 +199,13 @@ record までの確認がそろった。
   record (ch27 をロック、C/N の生値 4316、5 秒 57,343
   パケット、TEI 0・連続性の飛び 0・重複 0) すべて通過。
   XZ と XZ3 の実機は未確認 (USB ID と boot0 の署名は共通)
+- 2026-12-29 GV-M2TV (04bb:053a): boot0 ダンプ
+  (0xE9000–0xEB000) が FZ とバイト単位で一致することを確認し、
+  fz ターゲットへ USB ID を追加。probe (全照合一致) / stage
+  (0xEB000 書き込み可能) / hooktest (PING・PEEK) / card + APDU
+  (ATR 13 バイト、90 32・90 30 とも SW 9000) / record
+  (ch27 をロック、信号強度の生値 2830、5 秒 57,343 パケット、
+  TEI 0・連続性の飛び 0・重複 0) すべて通過、復元後 probe 再び一致
 - 2026-12-28 torne CECH-ZD1 (054c:04b2): probe (署名・
   窓即値・フック原状すべて一致) / hooktest (郵便受け方式の
   PING・PEEK) / card + APDU (90 32・90 30 とも SW 9000、
