@@ -57,6 +57,8 @@ func main() {
 		err = cmdPeek(os.Args[2:])
 	case "fzscan":
 		err = cmdFZScan(os.Args[2:])
+	case "dtscan":
+		err = cmdDTScan(os.Args[2:])
 	case "poke":
 		err = cmdPoke(os.Args[2:])
 	case "fzprobe2":
@@ -1362,6 +1364,34 @@ func cmdFZScan(args []string) error {
 			fmt.Printf("  0x%02x: レジスタ 0x80 → 0x%02x\n", addr, v[0])
 		}
 	}
+	return nil
+}
+
+// cmdDTScan は DT295 系の BoardOpen (チップ側設定 + I2C 準備) の
+// あと、I2C バスを走査して ACK のあるアドレスを探す調査コマンド。
+// フロントエンド構成が DT295 と違う機種 (GV-MVP/AZ 等) の切り分け用。
+func cmdDTScan(args []string) error {
+	fs := flag.NewFlagSet("dtscan", flag.ExitOnError)
+	c := addCommon(fs)
+	fs.Parse(args)
+
+	t, w, closeFn, err := openFresh(c)
+	if err != nil {
+		return err
+	}
+	defer closeFn()
+	if t.Name() != "dt295" {
+		return fmt.Errorf("dtscan は dt295 ターゲット専用")
+	}
+	if err := mb86.BoardOpen(w); err != nil {
+		return fmt.Errorf("BoardOpen: %w", err)
+	}
+	fmt.Println("BoardOpen をした (チップ側設定、I2C 準備)")
+	found, err := mb86.I2CScan(w)
+	if err != nil {
+		return fmt.Errorf("I2C 走査: %w", err)
+	}
+	fmt.Printf("I2C で ACK があったアドレス: % x\n", found)
 	return nil
 }
 

@@ -48,6 +48,7 @@ func (t *DT295Target) USBIDs() []usbdev.ID {
 		{Vendor: 0x06b8, Product: 0x103b}, // PIX-DT295 Rev.01
 		{Vendor: 0x06b8, Product: 0x105c}, // PIX-DT295 Rev.02
 		{Vendor: 0x06b8, Product: 0x103a}, // PIX-DT195 (同じ仕組み)
+		{Vendor: 0x04bb, Product: 0x0544}, // GV-MVP/AZ (チップ窓 MB8AC031 とフック原状が DT295 と一致することを実機で確認 2026-12-29。フロントエンドは未確認)
 	}
 }
 

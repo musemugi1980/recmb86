@@ -207,6 +207,36 @@ func I2CTransfer(w *Window, addr byte, wdata []byte, rlen int) ([]byte, error) {
 	return out, nil
 }
 
+// I2CScan は BoardOpen 済みのバスで 7 ビットアドレス 0x08–0x77 へ
+// アドレスバイトだけを送り、ACK が返ったアドレスの一覧を返す
+// (調査用。DT295 系の I2C コントローラ作法を使う)。
+func I2CScan(w *Window) ([]byte, error) {
+	var found []byte
+	for addr := byte(0x08); addr <= 0x77; addr++ {
+		deadline := time.Now().Add(i2cTimeout)
+		if err := i2cWaitIdle(w, deadline); err != nil {
+			return found, err
+		}
+		ack := false
+		if err := w.WriteMasked32(i2cData, uint32(addr)<<1, 0xFFFFFFFF); err == nil {
+			if err := w.WriteMasked32(i2cControl, 0x52, 0xFFFFFFFF); err == nil {
+				if err := i2cWaitDone(w, deadline); err == nil {
+					if st, err := i2cReg8(w, i2cStatus); err == nil && st&0x10 == 0 {
+						ack = true
+					}
+				}
+			}
+		}
+		// 停止条件を出してバスを空ける
+		_ = w.WriteMasked32(i2cControl, 0x42, 0xFFFFFFFF)
+		_ = i2cWaitIdle(w, time.Now().Add(i2cTimeout))
+		if ack {
+			found = append(found, addr)
+		}
+	}
+	return found, nil
+}
+
 // 復調器とチューナーのレジスター。
 const (
 	demodAddr = 0x10
